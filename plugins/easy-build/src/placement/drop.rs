@@ -1,0 +1,615 @@
+//! A single item from its placement request to its confirmed final state.
+use super::*;
+
+#[derive(Debug)]
+enum Source {
+    Inventory(i32),
+    Club(Offer),
+}
+
+#[derive(Debug)]
+enum Correction {
+    None,
+    Select,
+    Prepare,
+    Sent(Duration),
+}
+
+#[derive(Debug)]
+pub(crate) struct Placement {
+    source: Source,
+    owner: i32,
+    class: String,
+    tile: Tile,
+    direction: Direction,
+    size: (i32, i32),
+    z: f32,
+    state: Option<i32>,
+    pub(crate) wired_state: bool,
+    wired_sent: Option<Duration>,
+    // The pending drop may be on clear floor. tile/z remain the final pose.
+    work: Option<(Tile, f32)>,
+    avoid: Vec<Tile>,
+    helper: Option<Helper>,
+    using_helper: bool,
+    saved_stack: bool,
+    correction: Correction,
+    sent: bool,
+    waiting: Option<Duration>,
+    candidate: Option<i32>,
+    ambiguous: bool,
+    removed: bool,
+    change: Option<StateChange>,
+}
+
+impl Placement {
+    pub fn new(
+        item: &Place,
+        owned: &OwnedFurni,
+        origin: Tile,
+        base: f32,
+        helper: Option<&Furni>,
+    ) -> Result<Self, String> {
+        if owned.class.on_wall || owned.class.code != item.class_name {
+            return Err(format!(
+                "Inventory item {} does not match {}.",
+                owned.id, item.class_name
+            ));
+        }
+        Self::for_source(
+            item,
+            Source::Inventory(owned.id),
+            origin,
+            base,
+            helper,
+            Some(&owned.class),
+        )
+    }
+
+    pub fn builder(
+        item: &Place,
+        offer: &Offer,
+        origin: Tile,
+        base: f32,
+        helper: Option<&Furni>,
+    ) -> Result<Self, String> {
+        if offer.class != item.class_name
+            || offer.offer_id < 0
+            || offer.page_id < -1
+            || offer.extra.len() > 4096
+        {
+            return Err(format!("Invalid club offer for {}.", item.class_name));
+        }
+        let class = (helper.is_some()
+            || floor_first(&item.class_name)
+            || item.state.as_deref().is_some_and(|s| s != "0"))
+        .then(|| Furniture.class_named(&item.class_name))
+        .flatten();
+        Self::for_source(
+            item,
+            Source::Club(offer.clone()),
+            origin,
+            base,
+            helper,
+            class.as_ref(),
+        )
+    }
+
+    fn for_source(
+        item: &Place,
+        source: Source,
+        origin: Tile,
+        base: f32,
+        helper: Option<&Furni>,
+        class: Option<&FurniClass>,
+    ) -> Result<Self, String> {
+        let z = base + item.location.z;
+        let saved_stack = saved_stack(item);
+        if !z.is_finite() || z < 0.0 || (saved_stack && z > MAX_STACK) {
+            return Err(format!("Invalid target height for {}.", item.class_name));
+        }
+        let x = origin
+            .x
+            .checked_add(item.location.x)
+            .ok_or("Invalid target X.")?;
+        let y = origin
+            .y
+            .checked_add(item.location.y)
+            .ok_or("Invalid target Y.")?;
+        if x < 0 || y < 0 {
+            return Err("Negative tile position.".into());
+        }
+        let direction = Direction::ALL
+            .get(item.rotation as usize)
+            .copied()
+            .ok_or("Unknown rotation.")?;
+        let state = if saved_stack || Kind::from_code(&item.class_name).is_some() {
+            None
+        } else {
+            item.state
+                .as_deref()
+                .map(|s| {
+                    s.parse::<i32>()
+                        .ok()
+                        .filter(|n| *n >= 0)
+                        .ok_or_else(|| format!("Invalid numeric state for {}.", item.class_name))
+                })
+                .transpose()?
+        };
+        let removed = matches!(source, Source::Club(_));
+        Ok(Self {
+            source,
+            owner: player()?,
+            class: item.class_name.clone(),
+            tile: Tile { x, y },
+            direction,
+            size: class.map_or((1, 1), |c| dimensions(c, direction)),
+            z,
+            state,
+            wired_state: false,
+            wired_sent: None,
+            work: None,
+            avoid: Vec::new(),
+            helper: helper
+                .filter(|_| !floor_first(&item.class_name))
+                .map(Helper::new)
+                .transpose()?,
+            using_helper: false,
+            saved_stack,
+            correction: Correction::None,
+            sent: false,
+            waiting: None,
+            candidate: None,
+            ambiguous: false,
+            removed,
+            change: None,
+        })
+    }
+
+    pub fn exclude(&mut self, tile: Option<Tile>) {
+        if let Some(helper) = &mut self.helper {
+            helper.exclude(tile);
+        }
+    }
+
+    pub fn sent(&self) -> bool {
+        self.sent
+    }
+
+    pub fn state_timeout(&mut self, active: FurniId, now: Duration) -> bool {
+        self.helper.as_ref().is_some_and(|h| h.id == active)
+            && self.change.as_mut().is_some_and(|c| c.take_timeout(now))
+    }
+
+    // A best-effort return may still be in flight after an error.
+    // Never start the next item while its helper is away from home.
+    pub fn helper_ready(&self) -> bool {
+        self.change.is_none()
+            && self.helper.as_ref().is_none_or(|h| {
+                h.current().is_ok_and(|f| {
+                    f.tile == Some(h.home)
+                        && f.direction == h.direction
+                        && at_height(f.height, h.height)
+                })
+            })
+    }
+
+    pub fn destination(&self) -> (Tile, String) {
+        (self.drop_tile(), self.class.clone())
+    }
+
+    fn drop_tile(&self) -> Tile {
+        self.work.map_or(self.tile, |w| w.0)
+    }
+
+    pub fn avoid_late(&mut self, uncertain: &BTreeSet<(Tile, String)>) {
+        self.avoid.extend(
+            uncertain
+                .iter()
+                .filter(|(_, c)| c == &self.class)
+                .map(|(t, _)| *t),
+        );
+    }
+
+    pub fn using_spot(&self, tile: Tile) -> bool {
+        self.work
+            .map(|(at, _)| at)
+            .or_else(|| self.change.as_ref().map(StateChange::spot))
+            .is_some_and(|at| {
+                (at.x..at.x + self.size.0).contains(&tile.x)
+                    && (at.y..at.y + self.size.1).contains(&tile.y)
+            })
+    }
+
+    fn work_spot(&self, staging: Option<&crate::staging::Staging>) -> Result<(Tile, f32), String> {
+        let room = Room.info().ok_or("Room changed.")?;
+        let (w, h) = self.size;
+        let spot = crate::space::Space::empty(
+            &room,
+            self.tile,
+            self.size,
+            self.helper.as_ref().map(|h| h.home),
+            |t| {
+                (t.x >= self.tile.x
+                    && t.x < self.tile.x + w
+                    && t.y >= self.tile.y
+                    && t.y < self.tile.y + h)
+                    || staging.is_some_and(|s| s.contains(t))
+                    || self.helper.as_ref().is_some_and(|h| h.excluded == Some(t))
+                    || self.avoid.contains(&t)
+            },
+        )
+        .ok_or_else(|| {
+            format!(
+                "Clear a level {w} × {h} spot to change the state of {} and retry.",
+                self.class
+            )
+        })?;
+        Ok((
+            spot,
+            Room.floor_height(spot)
+                .ok_or("The temporary floor changed.")?,
+        ))
+    }
+
+    fn matches(&self, f: &Furni) -> bool {
+        let attributed = match &self.source {
+            Source::Club(_) => club_id(f.id.number),
+            Source::Inventory(_) => !club_id(f.id.number) && f.owner_id == self.owner,
+        };
+        !f.id.on_wall
+            && attributed
+            && f.class.code == self.class
+            && f.tile == Some(self.drop_tile())
+    }
+
+    pub fn added(&mut self, f: &Furni) {
+        if !self.sent || !self.matches(f) || self.helper.as_ref().is_some_and(|h| h.id == f.id) {
+            return;
+        }
+        if self.candidate.is_some_and(|id| id != f.id.number) {
+            self.ambiguous = true
+        } else {
+            self.candidate = Some(f.id.number)
+        }
+    }
+
+    pub fn gone(&mut self, f: &OwnedFurni) {
+        if self.sent
+            && matches!(self.source,Source::Inventory(id) if id==f.id)
+            && !f.class.on_wall
+            && f.class.code == self.class
+        {
+            self.removed = true
+        }
+    }
+
+    pub fn live(&self) -> Option<i32> {
+        self.candidate.filter(|_| self.removed && !self.ambiguous)
+    }
+
+    pub fn status(&self) -> String {
+        let action = if !self.sent {
+            "Placing"
+        } else if self.live().is_none() {
+            "Confirming"
+        } else {
+            "Checking"
+        };
+        let id = self.live().map_or_else(
+            || match &self.source {
+                Source::Inventory(id) => format!("inventory ID {id}"),
+                Source::Club(offer) => format!("BC offer {}", offer.offer_id),
+            },
+            |i| format!("room ID {i}"),
+        );
+        let label = if self.saved_stack {
+            "saved stack tile "
+        } else {
+            ""
+        };
+        format!(
+            "{action} {label}{} ({id}) at ({}, {}), Z {:.2}",
+            self.class, self.tile.x, self.tile.y, self.z
+        )
+    }
+
+    pub fn stop_change(&mut self) -> bool {
+        if self.work.is_some() && self.sent && self.waiting.is_some() {
+            self.state = None;
+            return true;
+        }
+        if let Some(change) = &mut self.change {
+            change.stop();
+            self.state = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(change) = &self.change {
+            change.cancel();
+        }
+        if let Some(h) = &mut self.helper {
+            h.cancel()
+        }
+    }
+
+    pub fn retry(&mut self) {
+        // Never unset 'sent'. A late reply must not cause another drop.
+        self.waiting = None;
+        if self.saved_stack {
+            self.correction = Correction::None;
+        }
+        if !self.sent {
+            self.using_helper = false
+        }
+    }
+
+    pub fn step(&mut self, now: Duration) -> Result<Option<i32>, String> {
+        self.batch_step(now, false, None, None)
+    }
+
+    // Transfer the original home, height and verified position together. A
+    // later item may have a different trigger exclusion or footprint.
+    pub fn resume_helper(&mut self, helper: Helper) {
+        Helper::replace(&mut self.helper, helper);
+    }
+
+    pub fn correction_target(&self) -> Option<crate::stacker::Landing> {
+        if !matches!(self.correction, Correction::Select) {
+            return None;
+        }
+        // Even an oversized item can use a large level tile under its
+        // anchor. prepare_for will still seek full coverage first.
+        Some(crate::stacker::Landing {
+            at: self.tile,
+            size: (1, 1),
+            exclude: self.helper.as_ref()?.excluded,
+        })
+    }
+
+    pub fn take_helper(&mut self) -> Option<Helper> {
+        self.helper.take().filter(|h| h.away)
+    }
+
+    pub fn batch_step(
+        &mut self,
+        now: Duration,
+        keep_tile: bool,
+        staging: Option<&crate::staging::Staging>,
+        terrain: Option<&crate::terrain::Terrain>,
+    ) -> Result<Option<i32>, String> {
+        let progress = self.advance(now, keep_tile, staging, terrain);
+        if progress.is_err() && self.change.is_none() {
+            self.cancel()
+        }
+        progress
+    }
+
+    fn advance(
+        &mut self,
+        now: Duration,
+        keep_tile: bool,
+        staging: Option<&crate::staging::Staging>,
+        terrain: Option<&crate::terrain::Terrain>,
+    ) -> Result<Option<i32>, String> {
+        if !self.sent {
+            if floor_first(&self.class) {
+                floor_first::check_bare_floor(&self.class, self.tile, self.size, self.z)?;
+            }
+            if !self.using_helper {
+                let top = Room
+                    .height(self.tile)
+                    .ok_or_else(|| format!("No floor at ({}, {}).", self.tile.x, self.tile.y))?;
+                self.using_helper = !self.saved_stack
+                    && self.helper.is_some()
+                    && ((!self.wired_state && self.state.is_some_and(|v| v > 0))
+                        || terrain.is_some_and(|map| map.blocked_area(self.tile, self.size))
+                        || needs_helper(self.tile, self.z, top, self.size));
+                if !self.saved_stack && self.helper.is_none() && !at_height(top, self.z) {
+                    return Err(format!(
+                        "{} needs height {:.2}, but the stack is {top:.2}. Adjust it before retrying or select a stack tile.",
+                        self.class, self.z
+                    ));
+                }
+            }
+            if self.using_helper {
+                let h = self.helper.as_mut().ok_or("A stack tile is required.")?;
+                if !h.prepare_for(now, self.tile, self.z, self.size)? {
+                    return Ok(None);
+                }
+            }
+            if !self.wired_state && self.state.is_some_and(|v| v > 0) && !floor_first(&self.class) {
+                self.work = Some(self.work_spot(staging)?);
+            }
+            let drop_tile = self.drop_tile();
+            // The SDK's Inventory.place_at always sends North. The native
+            // PlaceObject format is needed for rotated multi-tile furniture.
+            match &self.source {
+                Source::Inventory(id) if self.direction == Direction::North => {
+                    Inventory.place_at(*id, drop_tile)
+                }
+                Source::Inventory(id) => Outgoing::PlaceObject.send(format!(
+                    "{id} {} {} {}",
+                    drop_tile.x, drop_tile.y, self.direction as i32
+                )),
+                // This flag must be false. Only the player can accept a native
+                // Builders Club placement warning prompted by the hotel.
+                Source::Club(offer) => Outgoing::BuildersClubPlaceRoomItem.send((
+                    offer.page_id,
+                    offer.offer_id,
+                    &offer.extra,
+                    drop_tile.x,
+                    drop_tile.y,
+                    self.direction as i32,
+                    false,
+                )),
+            }
+            self.sent = true;
+            self.waiting = Some(now);
+            return Ok(None);
+        }
+        if !StateChange::poll(&mut self.change, now, self.helper.as_mut())? {
+            return Ok(None);
+        }
+        if self.ambiguous {
+            return Err(format!(
+                "More than one matching {} arrived. Cannot safely identify the new furniture.",
+                self.class
+            ));
+        }
+        let started = *self.waiting.get_or_insert(now);
+        // Rustbbo normally emits FurniGone for both single and batch removals.
+        // A full inventory refresh can replace the list without that event.
+        if let Source::Inventory(id) = self.source
+            && self.candidate.is_some()
+            && !self.removed
+            && now.saturating_sub(started) >= WAIT
+            && Inventory.is_loaded(Belongings::Furni)
+        {
+            self.removed = !Inventory.furni().iter().any(|i| i.id == id);
+        }
+        let Some(id) = self.live() else {
+            let deadline = if matches!(self.source, Source::Club(_)) {
+                Duration::from_secs(45)
+            } else {
+                WAIT
+            };
+            if now.saturating_sub(started) >= deadline {
+                return Err(match self.source {
+                    Source::Inventory(id) => format!(
+                        "No confirmed placement of {} (inventory ID {id}). Retry checks for a late reply without dropping a second item.",
+                        self.class
+                    ),
+                    Source::Club(_) => format!(
+                        "No club placement confirmed for {}. Check the client for a Builders Club warning and retry to recheck.",
+                        self.class
+                    ),
+                });
+            }
+            return Ok(None);
+        };
+        let Some(f) = Furniture
+            .with_id(FurniId::from(id))
+            .filter(|f| f.id.number == id && self.matches(f))
+        else {
+            if now.saturating_sub(started) >= WAIT {
+                return Err(format!(
+                    "{} (room ID {id}) is missing or moved from the chosen tile.",
+                    self.class
+                ));
+            }
+            return Ok(None);
+        };
+        if let Some((spot, floor)) = self.work.take() {
+            let mut change = StateChange::on_floor(
+                &f,
+                self.state.unwrap_or(f.state),
+                self.tile,
+                self.z,
+                self.direction,
+                spot,
+                floor,
+            );
+            if self.state.is_none() {
+                change.stop();
+            }
+            self.change = Some(change);
+            return Ok(None);
+        }
+        if self.saved_stack && f.direction == self.direction && (f.height - self.z).abs() > 0.0051 {
+            // Only adjust the newly confirmed room ID, never the active helper.
+            if let Correction::Sent(sent) = self.correction {
+                if now.saturating_sub(sent) < WAIT {
+                    return Ok(None);
+                }
+                return Err(format!(
+                    "Saved stack tile {id} is at Z {:.2}. Retry to set Z {:.2}.",
+                    f.height, self.z
+                ));
+            }
+            Helper::new(&f)?;
+            Outgoing::SetCustomStackingHeight.send((id, (self.z * 100.0).round() as i32));
+            self.correction = Correction::Sent(now);
+            return Ok(None);
+        }
+        let wrong_height = !at_height(f.height, self.z);
+        if wrong_height
+            && f.direction == self.direction
+            && let Some(h) = &mut self.helper
+            && Kind::from_code(&self.class) != Some(Kind::Trigger)
+            && !floor_first(&self.class)
+            && !is_helper(&f)
+        {
+            match self.correction {
+                Correction::None => {
+                    let (w, l) = dimensions(&f.class, f.direction);
+                    self.size = (self.size.0.max(w), self.size.1.max(l));
+                    self.correction = Correction::Select;
+                    return Ok(None);
+                }
+                Correction::Select | Correction::Prepare => {
+                    self.correction = Correction::Prepare;
+                    if h.prepare_for(now, self.tile, self.z, self.size)? {
+                        // The live ID has passed the class, source and tile
+                        // checks above. Reseat this item, never drop another.
+                        Furniture.move_to(f.id, self.tile, self.direction);
+                        self.correction = Correction::Sent(now);
+                    }
+                    return Ok(None);
+                }
+                Correction::Sent(sent) if now.saturating_sub(sent) < WAIT => return Ok(None),
+                Correction::Sent(_) => {}
+            }
+        }
+        if wrong_height || f.direction != self.direction {
+            return Err(format!(
+                "{} (room ID {id}) landed at Z {:.2}, rotation {}. Correct it to Z {:.2}, rotation {} and retry.",
+                self.class, f.height, f.direction as u8, self.z, self.direction as u8
+            ));
+        }
+        if let Some(wanted) = self.state
+            && f.state != wanted
+        {
+            if self.wired_state {
+                if let Some(sent) = self.wired_sent {
+                    if now.saturating_sub(sent) >= WAIT {
+                        self.wired_state = false;
+                        return Err(format!(
+                            "WIRED did not confirm state {wanted}. Retry to use normal state changes."
+                        ));
+                    }
+                } else if Wired.can_edit() {
+                    f.set_wired_value("@state", wanted);
+                    self.wired_sent = Some(now);
+                } else {
+                    return Err("WIRED editing rights changed.".into());
+                }
+                return Ok(None);
+            }
+            self.change = Some(if floor_first(&self.class) {
+                StateChange::on_floor(
+                    &f,
+                    wanted,
+                    self.tile,
+                    f.height,
+                    self.direction,
+                    self.tile,
+                    f.height,
+                )
+            } else {
+                StateChange::start(&f, wanted, now, self.helper.as_ref(), staging)?
+            });
+            return Ok(None);
+        }
+        if !keep_tile
+            && let Some(h) = &mut self.helper
+            && !h.restore(now)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(id))
+    }
+}

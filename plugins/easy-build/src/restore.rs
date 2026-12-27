@@ -1,0 +1,858 @@
+//! Single-flight room changes. Never send a later WIRED save until the
+//! previous save is acknowledged and all temporary poses are restored.
+use crate::{
+    decode,
+    placement::{self, Placement},
+    plan::Plan,
+    pose::Pose,
+    preset::{Kind, Location, Preset, Row},
+    save,
+    staging::Staging,
+    supply::Supply,
+};
+use plugins::prelude::*;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(test)]
+mod imported_test;
+mod links;
+#[cfg(test)]
+mod links_test;
+mod partial;
+mod recipe;
+mod rotation;
+pub(crate) use rotation::Rotation;
+#[cfg(test)]
+mod xp_test;
+pub(crate) use recipe::Recipe;
+
+pub(crate) type Ids = BTreeMap<i32, i32>;
+type Variables = BTreeMap<String, String>;
+
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Place(usize),
+    Save(Kind, usize),
+    Refresh,
+    Release(usize),
+}
+
+enum Ack {
+    Staging,
+    Waiting(Duration),
+    Restore(Result<(), String>),
+    Finished,
+}
+struct Write {
+    pose: Pose,
+    message: Outgoing,
+    bytes: Vec<u8>,
+    ack: Ack,
+    label: String,
+}
+
+impl Write {
+    fn restore(&mut self, outcome: Result<(), String>) {
+        self.pose.restore();
+        self.ack = Ack::Restore(outcome);
+    }
+    fn tick(
+        &mut self,
+        now: Duration,
+        row: &Row,
+        staging: Option<&Staging>,
+    ) -> Result<bool, String> {
+        match &self.ack {
+            Ack::Staging => match self.pose.step(now, staging) {
+                Ok(true) => {
+                    if let Err(why) = row.check_outside() {
+                        self.restore(Err(why));
+                    } else {
+                        Packets.send(self.message, &self.bytes);
+                        self.ack = Ack::Waiting(now + Duration::from_secs(8));
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => self.restore(Err(error)),
+            },
+            Ack::Waiting(deadline) if now >= *deadline => {
+                self.restore(Err("Save timed out. Check this box before retrying.".into()));
+            }
+            Ack::Waiting(_) => {}
+            Ack::Restore(result) => {
+                if self.pose.step(now, staging)? {
+                    let result = result.clone();
+                    self.ack = Ack::Finished;
+                    return result.map(|()| true);
+                }
+            }
+            Ack::Finished => return Err("Save already finished.".into()),
+        }
+        Ok(false)
+    }
+}
+
+#[derive(Default)]
+struct Catalog {
+    room: Option<i32>,
+    map: decode::Parents,
+    subvariables: BTreeSet<String>,
+    hash: Option<i32>,
+    deadline: Duration,
+    done: bool,
+    error: Option<String>,
+}
+
+impl Catalog {
+    fn receive(&mut self, bytes: &[u8]) {
+        if self.done || self.error.is_some() {
+            return;
+        }
+        match decode::variable_map(bytes) {
+            Err(e) => self.error = Some(e),
+            Ok(chunk) => {
+                if self.hash.is_some_and(|h| h != chunk.hash) || !chunk.removed.is_empty() {
+                    self.error = Some("The variable list changed. Retry to reload it.".into());
+                    return;
+                }
+                self.hash = Some(chunk.hash);
+                self.deadline = Clock.open_for() + Duration::from_secs(8);
+                for (name, parents) in chunk.variables {
+                    self.map.entry(name).or_default().extend(parents);
+                }
+                self.subvariables.extend(chunk.subvariables);
+                self.done = chunk.is_last_chunk;
+            }
+        }
+    }
+}
+
+enum Task {
+    Idle,
+    Place(Box<Placement>),
+    Write(Box<Write>),
+    Read(Catalog),
+    Release(Box<Pose>),
+}
+
+pub(crate) struct Run {
+    pub terrain: crate::terrain::Terrain,
+    pub colors: crate::colors::Colors,
+    pub origin: Tile,
+    pub base: f32,
+    pub helper: Option<Furni>,
+    // The active task owns the tile while moving it. Between consecutive
+    // operations we keep the same helper, including its original home.
+    working: Option<placement::Helper>,
+    multiple_spares: bool,
+    pub staging: Option<Staging>,
+    check_triggers: bool,
+    live: Ids,
+    // Reverse membership for duplicate confirmations and room removal events.
+    confirmed: BTreeSet<i32>,
+    variables: Variables,
+    configured_addons: Ids,
+    task: Task,
+    cursor: usize,
+    pub saved: usize,
+    pub paused: Option<String>,
+    pub always_skip: bool,
+    pub skipped: usize,
+    pub wired_states: bool,
+    skippable: bool,
+    skipped_variables: BTreeSet<String>,
+    uncertain: BTreeSet<(Tile, String)>,
+    pub lost_item: bool,
+    /// On cancel let an active snapshot restore itself before discarding it.
+    pub stopping: bool,
+}
+
+impl Run {
+    pub fn needs_spare(&self, recipe: &Recipe) -> bool {
+        self.cursor >= recipe.floor_end
+            && self.cursor < recipe.steps.len()
+            && self.helper.is_none()
+            && self.paused.is_none()
+            && !self.stopping
+            && matches!(self.task, Task::Idle)
+    }
+
+    // Switch tools only at operation boundaries, never between a drop
+    // and its confirmation or while a WIRED snapshot is in progress.
+    pub fn landing(
+        &self,
+        p: &Preset,
+        recipe: &Recipe,
+        sizes: &[(i32, i32)],
+    ) -> Option<crate::stacker::Landing> {
+        if self.paused.is_some() || self.stopping {
+            return None;
+        }
+        match &self.task {
+            Task::Place(task) => return task.correction_target(),
+            Task::Idle => {}
+            _ => return None,
+        }
+        recipe.landing(
+            self.cursor,
+            self.origin,
+            p,
+            sizes,
+            self.staging.as_ref().and_then(Staging::anchor),
+            self.skipped == 0,
+        )
+    }
+
+    pub fn using_spot(&self, tile: Tile) -> bool {
+        self.staging.as_ref().is_some_and(|s| s.contains(tile))
+            || matches!(&self.task, Task::Place(task) if task.using_spot(tile))
+    }
+
+    pub fn state_timeout(&mut self, active: FurniId) -> bool {
+        let Task::Place(task) = &mut self.task else {
+            return false;
+        };
+        !self.stopping
+            && self.paused.is_none()
+            && self.helper.as_ref().is_some_and(|h| h.id == active)
+            && task.state_timeout(active, Clock.open_for())
+    }
+
+    pub fn replace_spare(&mut self, f: Furni) -> Result<(), String> {
+        let helper = placement::Helper::resume(&f)?;
+        match &mut self.task {
+            Task::Place(task) => task.resume_helper(helper),
+            Task::Release(pose) => pose.replace_helper(helper),
+            Task::Write(write) => write.pose.replace_helper(helper),
+            Task::Idle | Task::Read(_) => self.working = Some(helper),
+        }
+        self.multiple_spares = true;
+        self.helper = Some(f);
+        Ok(())
+    }
+
+    pub fn new(origin: Tile, base: f32, helper: Option<Furni>, staging: Option<Staging>) -> Self {
+        Self {
+            terrain: Default::default(),
+            origin,
+            base,
+            helper,
+            working: None,
+            multiple_spares: false,
+            staging,
+            check_triggers: false,
+            colors: Default::default(),
+            live: Ids::new(),
+            confirmed: BTreeSet::new(),
+            variables: Variables::new(),
+            configured_addons: Ids::new(),
+            task: Task::Idle,
+            cursor: 0,
+            saved: 0,
+            paused: None,
+            always_skip: false,
+            skipped: 0,
+            wired_states: false,
+            skippable: false,
+            skipped_variables: BTreeSet::new(),
+            uncertain: BTreeSet::new(),
+            lost_item: false,
+            stopping: false,
+        }
+    }
+
+    pub fn added(&mut self, f: &Furni) {
+        self.moved(f);
+        if let Task::Place(task) = &mut self.task {
+            task.added(f)
+        }
+    }
+    pub fn moved(&mut self, f: &Furni) {
+        if Kind::from_code(&f.class.code) == Some(Kind::Trigger)
+            && !self
+                .staging
+                .as_ref()
+                .is_some_and(|s| f.tile.is_some_and(|t| s.contains(t)))
+        {
+            self.check_triggers = true;
+        }
+        if let Some(stage) = &mut self.staging {
+            stage.changed(f);
+        }
+    }
+    pub fn gone(&mut self, f: &OwnedFurni) {
+        if let Task::Place(task) = &mut self.task {
+            task.gone(f)
+        }
+    }
+    pub fn removed(&mut self, f: &Furni) {
+        if !self.stopping && !f.id.on_wall && self.confirmed.contains(&f.id.number) {
+            self.lost_item = true;
+            self.paused = Some(format!(
+                "Item {} was removed. Stop pasting to protect WIRED links.",
+                f.id.number
+            ));
+        }
+    }
+    pub fn receive(&mut self, packet: &PacketIn) {
+        match (&mut self.task, packet.name) {
+            (Task::Read(c), Incoming::WiredAllVariablesDiffs) => c.receive(&packet.body),
+            (Task::Write(w), Incoming::WiredSaveSuccess) if matches!(w.ack, Ack::Waiting(_)) => {
+                w.restore(Ok(()))
+            }
+            (Task::Write(w), Incoming::WiredValidationError)
+                if matches!(w.ack, Ack::Waiting(_)) =>
+            {
+                let reason = packet
+                    .read::<String>()
+                    .unwrap_or_else(|| "WIRED validation failed".into());
+                w.restore(Err(reason));
+            }
+            _ => {}
+        }
+    }
+
+    // A previous choice to skip ordinary placement errors never authorizes
+    // skipping a WIRED write, a catalog refresh or a parked trigger.
+    pub fn review(&self, recipe: &Recipe, p: &Preset) -> Option<&'static str> {
+        match recipe.steps.get(self.cursor)? {
+            Op::Place(i) if p.furni[*i].is_trigger() => Some("Trigger placement failed"),
+            Op::Release(_) => Some("Trigger move failed"),
+            Op::Save(..) => Some("WIRED setup failed"),
+            Op::Refresh => Some("Room variables unavailable"),
+            _ => None,
+        }
+    }
+
+    pub fn skip_pending(&self) -> bool {
+        self.paused.is_some() && self.skippable && !self.stopping && !self.lost_item
+    }
+
+    pub fn can_skip(&self) -> bool {
+        self.skip_pending() && !matches!(&self.task, Task::Place(t) if !t.helper_ready())
+    }
+
+    pub fn skip(&mut self, p: &Preset, recipe: &Recipe) -> bool {
+        if !self.can_skip() {
+            return false;
+        }
+        let Some(&op) = recipe.steps.get(self.cursor) else {
+            return false;
+        };
+        if let Task::Place(t) = &self.task
+            && t.sent()
+            && t.live().is_none()
+        {
+            // A late drop has no request ID. Don't let it become another
+            // identical item's room ID at this location.
+            self.uncertain.insert(t.destination());
+        }
+        if let Op::Save(Kind::Variable, i) = op {
+            self.skipped_variables
+                .insert(p.wired.variables[i].config.clone());
+        }
+        let reason = self.paused.take().unwrap();
+        let label = self.status(recipe, p);
+        if reason.starts_with(&label) {
+            Chat.notice(format!("Skipped. {reason}"));
+        } else {
+            Chat.notice(format!("Skipped. {label}. {reason}"));
+        }
+        self.skippable = false;
+        self.skipped += 1;
+        self.cursor += 1;
+        self.task = Task::Idle;
+        true
+    }
+
+    pub fn retry(&mut self) {
+        if self.lost_item {
+            return;
+        }
+        self.paused = None;
+        match &mut self.task {
+            Task::Place(t) => t.retry(),
+            Task::Read(_) => self.task = Task::Idle,
+            _ => {}
+        }
+    }
+
+    pub fn cancel(&mut self) -> bool {
+        if let Some(mut helper) = self.working.take() {
+            helper.cancel();
+        }
+        match &mut self.task {
+            Task::Write(w) if !self.stopping => {
+                self.stopping = true;
+                self.paused = None;
+                if matches!(w.ack, Ack::Staging) {
+                    w.restore(Ok(()))
+                }
+                return false;
+            }
+            Task::Write(w) => w.pose.cancel(),
+            Task::Place(t) => {
+                if !self.stopping && t.stop_change() {
+                    self.stopping = true;
+                    self.paused = None;
+                    return false;
+                }
+                t.cancel()
+            }
+            Task::Release(t) => t.cancel(),
+            _ => {}
+        }
+        true
+    }
+
+    pub fn summary(&self) -> String {
+        let label = if self.saved == 1 { "WIRED" } else { "WIREDs" };
+        let mut summary = format!("{} placed, {} {label} saved", self.live.len(), self.saved);
+        if self.skipped > 0 {
+            summary.push_str(&format!(", {} skipped", self.skipped));
+        }
+        if let Some(stage) = &self.staging
+            && stage.count() > 0
+            && let Some(anchor) = stage.anchor()
+        {
+            summary.push_str(&format!(
+                ", {} parked at ({}, {})",
+                stage.count(),
+                anchor.x,
+                anchor.y
+            ));
+        }
+        summary
+    }
+    /// Replace writes a contiguous group of pattern pieces per original.
+    /// Use the confirmed live IDs, never a class or tile search, for pickup.
+    pub fn verified_replacements(
+        &self,
+        p: &Preset,
+        originals: &[Furni],
+    ) -> Option<BTreeMap<FurniId, Vec<Furni>>> {
+        if originals.is_empty()
+            || p.furni.is_empty()
+            || !(p.furni.len().is_multiple_of(originals.len())
+                || originals.len().is_multiple_of(p.furni.len()))
+            || self.live.len() != p.furni.len()
+        {
+            return None;
+        }
+        let mut live: BTreeMap<_, _> = Furniture
+            .all()
+            .into_iter()
+            .filter(|f| !f.id.on_wall)
+            .map(|f| (f.id.number, f))
+            .collect();
+        // Removing the originals from this map prevents an old ID from
+        // ever counting as the new item, even for same-type replacements.
+        for old in originals {
+            if live.remove(&old.id.number).as_ref() != Some(old) {
+                return None;
+            }
+        }
+        let mut groups = BTreeMap::new();
+        let size = (p.furni.len() / originals.len()).max(1);
+        let width = (originals.len() / p.furni.len()).max(1);
+        for (old_group, pieces) in originals
+            .chunks_exact(width)
+            .zip(p.furni.chunks_exact(size))
+        {
+            let mut verified = Vec::with_capacity(size);
+            for item in pieces {
+                let id = self.live.get(&item.id)?;
+                let f = live.remove(id)?;
+                let at = Tile {
+                    x: self.origin.x + item.location.x,
+                    y: self.origin.y + item.location.y,
+                };
+                if f.class.code != item.class_name
+                    || f.direction as u8 != item.rotation
+                    || !placement::at_height(f.height, self.base + item.location.z)
+                    || f.tile != Some(at)
+                    || item
+                        .state
+                        .as_deref()
+                        .is_some_and(|s| s.parse::<i32>().ok() != Some(f.state))
+                {
+                    return None;
+                }
+                verified.push(f);
+            }
+            for old in old_group {
+                groups.insert(old.id, verified.clone());
+            }
+        }
+        Some(groups)
+    }
+    pub fn progress(&self, recipe: &Recipe) -> crate::progress::Progress {
+        crate::progress::Progress::new(self.cursor, recipe.steps.len())
+    }
+    pub fn status(&self, recipe: &Recipe, p: &Preset) -> String {
+        if self.stopping {
+            return "Restoring snapshot furniture…".into();
+        }
+        if let Some(Op::Release(i)) = recipe.steps.get(self.cursor) {
+            let f = &p.furni[*i];
+            let id = self.live.get(&f.id).copied().unwrap_or_default();
+            return format!(
+                "Moving {}, room ID {id} to ({}, {}), Z {:.2}",
+                f.class_name,
+                self.origin.x + f.location.x,
+                self.origin.y + f.location.y,
+                self.base + f.location.z
+            );
+        }
+        match &self.task {
+            Task::Place(t) => t.status(),
+            Task::Write(w) => w.label.clone(),
+            Task::Read(_) => "Refreshing variable IDs by name…".into(),
+            Task::Release(_) => "Moving triggers…".into(),
+            Task::Idle => match recipe.steps.get(self.cursor) {
+                Some(Op::Place(i)) if placement::saved_stack(&p.furni[*i]) => {
+                    format!("Placing saved stack tile {}", p.furni[*i].class_name)
+                }
+                Some(Op::Place(i)) => format!("Placing {}", p.furni[*i].class_name),
+                Some(Op::Save(k, i)) => format!("Setting up {}", recipe.row(p, *k, *i).1),
+                Some(Op::Refresh) => "Refreshing room variables…".into(),
+                Some(Op::Release(_)) => "Moving triggers…".into(),
+                None => "Finishing…".into(),
+            },
+        }
+    }
+
+    fn verify_staging(&mut self, op: Op, p: &Preset, recipe: &Recipe) -> Result<(), String> {
+        if recipe.trigger_count > 0 && self.cursor >= recipe.floor_end {
+            let stage = self
+                .staging
+                .as_ref()
+                .ok_or("Choose a spot for the triggers before starting.")?;
+            let required = if self.helper.is_some() {
+                1
+            } else {
+                recipe.trigger_count
+            };
+            if stage.tiles.len() != required {
+                return Err("Choose a level spot with enough space for all the triggers.".into());
+            }
+        }
+        if self.check_triggers && !self.stopping && !matches!(op, Op::Release(_)) {
+            recipe.check_existing_triggers(self.origin)?;
+            self.check_triggers = false;
+        }
+        // Check the live set between operations. During a drop or move the
+        // arriving/departing ID is reconciled by that task's acknowledgement.
+        if !self.stopping
+            && let Some(stage) = self.staging.as_mut()
+        {
+            if matches!(self.task, Task::Idle) {
+                let verify = match op {
+                    Op::Place(i) => p.furni[i].is_trigger(),
+                    Op::Release(_) | Op::Save(..) => true,
+                    Op::Refresh => false,
+                };
+                if self.working.is_some() && matches!(op, Op::Place(_)) {
+                    stage.preparing(self.helper.as_ref().map(|f| f.id))?;
+                } else {
+                    stage.check(verify)?;
+                }
+            } else if matches!((&self.task, op), (Task::Place(t), Op::Place(i)) if !t.sent() && p.furni[i].is_trigger())
+            {
+                stage.preparing(self.helper.as_ref().map(|f| f.id))?;
+            } else if matches!(&self.task, Task::Write(w) if matches!(w.ack, Ack::Staging)) {
+                stage.check(false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn start_task(
+        &mut self,
+        op: Op,
+        p: &Preset,
+        recipe: &Recipe,
+        inventory: &[Supply],
+        now: Duration,
+    ) -> Result<Task, String> {
+        let parking = self.staging.as_ref().and_then(Staging::anchor);
+        Ok(match op {
+            Op::Place(i) => {
+                let f = &p.furni[i];
+                self.skippable = true;
+                let mut task = if placement::floor_first(&f.class_name) {
+                    inventory[i].start(f, self.origin, self.base, None)?
+                } else if f.is_trigger() {
+                    let stage = self.staging.as_ref().ok_or("Missing staging area.")?;
+                    let tile = stage.next_slot()?;
+                    let mut parked = f.clone();
+                    parked.location = Location { x: 0, y: 0, z: 0.0 };
+                    // Use the chosen floor Z for the whole batch. A helper may
+                    // cover this one square only while parking the next trigger.
+                    inventory[i].start(&parked, tile, stage.height, self.helper.as_ref())?
+                } else {
+                    let mut task = inventory[i]
+                        .start(f, self.origin, self.base, self.helper.as_ref())
+                        .map_err(|why| {
+                            format!(
+                                "{} at ({}, {}). {why}",
+                                f.class_name,
+                                self.origin.x + f.location.x,
+                                self.origin.y + f.location.y
+                            )
+                        })?;
+                    task.exclude(parking);
+                    task
+                };
+                if !self.uncertain.is_empty() && self.uncertain.contains(&task.destination()) {
+                    return Err(format!(
+                        "An earlier {} drop here is still unconfirmed.",
+                        f.class_name
+                    ));
+                }
+                task.wired_state = self.wired_states;
+                task.avoid_late(&self.uncertain);
+                if let Some(helper) = self.working.take() {
+                    task.resume_helper(helper);
+                }
+                self.skippable = false;
+                Task::Place(Box::new(task))
+            }
+            Op::Release(i) => {
+                if self.stopping || self.saved != recipe.saves || self.live.len() != p.furni.len() {
+                    return Err(
+                        "Triggers must stay parked until all WIRED saves are confirmed.".into(),
+                    );
+                }
+                let f = &p.furni[i];
+                let stage = self.staging.as_ref().ok_or("Missing staging area.")?;
+                let id = *self
+                    .live
+                    .get(&f.id)
+                    .ok_or("Trigger has no confirmed parking ID.")?;
+                Task::Release(Box::new(Pose::release(
+                    f,
+                    id,
+                    stage.slot(id)?,
+                    stage.height,
+                    self.origin,
+                    self.base,
+                    self.helper.as_ref(),
+                )?))
+            }
+            Op::Save(kind, i) => {
+                self.skippable = true;
+                let (row, class) = recipe.row(p, kind, i);
+                let id = self
+                    .live
+                    .get(&row.wired_id)
+                    .ok_or("WIRED box has no room ID.")?;
+                let bindings = recipe
+                    .bindings
+                    .get(&row.wired_id)
+                    .map_or(&[][..], Vec::as_slice);
+                let (message, bytes) = save::build(
+                    kind,
+                    class,
+                    row,
+                    bindings,
+                    &self.live,
+                    &self.variables,
+                    self.origin,
+                    self.base,
+                )
+                .map_err(|e| format!("{class}, room ID {id}. {e}"))?;
+                let mut pose = Pose::new(
+                    bindings,
+                    &self.live,
+                    self.origin,
+                    self.base,
+                    self.helper.as_ref(),
+                )?;
+                pose.exclude(parking);
+                self.skippable = false;
+                Task::Write(Box::new(Write {
+                    pose,
+                    message,
+                    bytes,
+                    ack: Ack::Staging,
+                    label: format!("Setting up {class}, room ID {id}"),
+                }))
+            }
+            Op::Refresh => {
+                Outgoing::WiredGetAllVariablesDiffs.send(0i32);
+                Task::Read(Catalog {
+                    room: Room.info().map(|r| r.id),
+                    deadline: now + Duration::from_secs(8),
+                    ..Default::default()
+                })
+            }
+        })
+    }
+
+    pub fn tick(
+        &mut self,
+        p: &Preset,
+        recipe: &Recipe,
+        inventory: &[Supply],
+    ) -> Result<bool, String> {
+        if self.paused.is_some() {
+            // A helper returning home may make a paused placement safe to skip.
+            if self.always_skip && self.review(recipe, p).is_none() {
+                self.skip(p, recipe);
+            }
+            return Ok(false);
+        }
+        // Only individual operations opt in. Safety checks, in-flight saves,
+        // snapshot recovery and trigger movement can never be skipped.
+        self.skippable = false;
+        let now = Clock.open_for();
+        // A failed task can be skipped before it takes the previous tile.
+        // Never let that bypass cleanup at the end of a placement batch.
+        if !matches!(recipe.steps.get(self.cursor), Some(Op::Place(_)))
+            && !matches!(recipe.steps.get(self.cursor), Some(Op::Release(_)) if self.skipped == 0)
+            && let Some(helper) = &mut self.working
+        {
+            if !helper.restore(now)? {
+                return Ok(false);
+            }
+            self.working = None;
+        }
+        let Some(&op) = recipe.steps.get(self.cursor) else {
+            return Ok(true);
+        };
+        if self.skipped > 0 && matches!(op, Op::Release(_)) {
+            // An incomplete layout must never be activated.
+            return Ok(true);
+        }
+        let next = recipe.steps.get(self.cursor + 1);
+        self.verify_staging(op, p, recipe)?;
+        if matches!(self.task, Task::Idle) {
+            self.task = self.start_task(op, p, recipe, inventory, now)?;
+        }
+        match (&mut self.task, op) {
+            (Task::Place(t), Op::Place(i)) => {
+                let f = &p.furni[i];
+                // At the end, pick up a shared tool directly. Its home may
+                // now hold the smaller spare. Still restore before WIRED.
+                let more = !self.stopping
+                    && (matches!(next, Some(Op::Place(j)) if self.multiple_spares || !placement::saved_stack(&p.furni[*j]))
+                        || (next.is_none() && self.multiple_spares));
+                let Some(id) = t
+                    .batch_step(now, more, self.staging.as_ref(), Some(&self.terrain))
+                    .map_err(|why| {
+                        self.skippable = !f.is_trigger() || !t.sent();
+                        format!("{}. {why}", t.status())
+                    })?
+                else {
+                    return Ok(false);
+                };
+                if self.stopping {
+                    return Ok(true);
+                }
+                if self.confirmed.contains(&id) {
+                    return Err("A room ID was assigned twice. Stop pasting.".into());
+                }
+                self.skippable = true;
+                placement::apply_extras(
+                    &mut self.colors,
+                    id,
+                    &f.class_name,
+                    recipe.extras.ads.get(&i).map(|&idx| &p.ads[idx]),
+                    recipe
+                        .extras
+                        .colors
+                        .get(&i)
+                        .map(|&idx| &p.recolorables[idx]),
+                )
+                .inspect_err(|_| t.cancel())?;
+                self.skippable = false;
+                self.live.insert(f.id, id);
+                self.confirmed.insert(id);
+                if f.is_trigger() {
+                    self.staging
+                        .as_mut()
+                        .ok_or("Missing staging area.")?
+                        .confirm(id, Direction::ALL[f.rotation as usize])?;
+                }
+                if more {
+                    self.working = t.take_helper();
+                }
+            }
+            (Task::Release(pose), Op::Release(i)) => {
+                let id = self.live[&p.furni[i].id];
+                if !pose
+                    .release_step(
+                        now,
+                        &mut self.working,
+                        matches!(next, Some(Op::Release(_)))
+                            || (next.is_none() && self.multiple_spares),
+                    )
+                    .map_err(|e| format!("Trigger {id}. {e}"))?
+                {
+                    return Ok(false);
+                }
+                self.staging
+                    .as_mut()
+                    .ok_or("Missing staging area.")?
+                    .release(id);
+            }
+            (Task::Write(w), Op::Save(kind, i)) => {
+                match w.tick(now, recipe.row(p, kind, i).0, self.staging.as_ref()) {
+                    Ok(false) => return Ok(false),
+                    Ok(true) => {
+                        self.saved += 1;
+                        if kind == Kind::Addon {
+                            let saved = p.wired.addons[i].wired_id;
+                            self.configured_addons.insert(saved, self.live[&saved]);
+                        }
+                    }
+                    Err(why) => {
+                        let message = format!("{}. {why}", w.label);
+                        if matches!(w.ack, Ack::Finished) {
+                            self.task = Task::Idle;
+                            self.skippable = true;
+                            if self.stopping {
+                                return Ok(true);
+                            }
+                        }
+                        return Err(message);
+                    }
+                }
+                if self.stopping {
+                    return Ok(true);
+                }
+            }
+            (Task::Read(c), Op::Refresh) => {
+                self.skippable = true;
+                if let Some(why) = &c.error {
+                    return Err(why.clone());
+                }
+                if !c.done {
+                    if now >= c.deadline {
+                        return Err(
+                            "No complete variable catalog. Retry to request it again.".into()
+                        );
+                    }
+                    return Ok(false);
+                }
+                let notices = recipe.resolve(
+                    p,
+                    c,
+                    &mut self.variables,
+                    &self.skipped_variables,
+                    &self.configured_addons,
+                )?;
+                for message in notices {
+                    Chat.notice(message);
+                }
+                self.skippable = false;
+            }
+            _ => return Err("The paste step changed unexpectedly.".into()),
+        }
+        self.cursor += 1;
+        self.task = Task::Idle;
+        Ok(self.cursor == recipe.steps.len())
+    }
+}

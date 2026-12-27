@@ -1,0 +1,42 @@
+[package]
+name = "easy-build"
+version = "1.0.0"
+edition = "2024"
+authors = ["-Shenlon"]
+publish = false
+
+[package.metadata.plugin]
+icon = "icon.png"
+category = "building"
+name = { en = "Ez-Builer" }
+description = { en = "Copy and import presets, Move, pickup, replace Furnis and use tools to easily build your rooms" }
+
+[package.metadata.plugin.permissions]
+automation = { en = "Process selected furniture and WIRED in sequence and apply tools on click or drop. Type :stopbuild to stop." }
+packets = { en = "Read room data, apply a floorplan when you confirm, save WIRED and restore furniture settings." }
+inventory = { en = "Match required furniture against your inventory and confirm placement." }
+use_inventory = { en = "Place furniture for Paste and drop a spare stack tile after you confirm Move or Paste." }
+read_clipboard = { en = "Read a layout only when you choose From clipboard." }
+furni = { en = "Move, rotate, replace or pick up selected items, restore snapshots, manage stack tiles and recolor blocks." }
+wired = { en = "Set furniture state, altitude or rotation through WIRED Inspection when you choose it and have editing rights." }
+clipboard = { en = "Copy a save or floorplan to the clipboard when you ask." }
+users = { en = "Use room clicks and hover targets to select, position and edit furniture." }
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+postcard = { version = "1.2", default-features = false, features = ["alloc"] }
+plugins = { git = "https://github.com/michyaraque/rustbbo.git", rev = "7c47a7307c30e64238171132356644b6906d34e7" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+serde_bytes = "0.11"
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
