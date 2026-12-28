@@ -6,9 +6,6 @@ pub(super) use batch::Batch;
 
 use super::levels::Height;
 
-// Rustbbo's Decor budget is separate from the 300-item selection highlight.
-const PAINT_LIMIT: usize = 2_000;
-
 #[derive(Default, PartialEq, Clone, Copy)]
 pub(super) enum Menu {
     #[default]
@@ -97,8 +94,7 @@ impl Mover {
         self.marks.take();
         // This tool owns Ezbuilder's scenery until the preview closes.
         // Per-item clean calls can leave bare layers in the paint budget.
-        self.paints.clear();
-        Scenery.clean_all();
+        self.clear_highlights();
         if let Some(exceptions) = exceptions {
             Things::Furni.hide();
             for id in exceptions {
@@ -116,16 +112,14 @@ impl Mover {
             return false;
         }
         self.clear_visuals();
-        let ids: Vec<_> = self
-            .selected
-            .keys()
-            .chain(self.edit.walls.keys())
-            .copied()
-            .take(LIMIT)
-            .collect();
-        for id in ids {
-            self.paint(id, SELECTED);
-        }
+        self.highlight(
+            self.selected
+                .keys()
+                .chain(self.edit.walls.keys())
+                .take(HIGHLIGHT_LIMIT)
+                .map(|&id| (id, SELECTED))
+                .collect(),
+        );
         true
     }
 
@@ -150,7 +144,7 @@ impl Mover {
             .collect();
         self.rectangle = None;
         self.mode = self.mode.picker();
-        self.refilter(filter);
+        self.after_room_read(filter);
     }
     pub(super) fn pick_walls(&mut self, f: &Furni, filter: &ClassFilter) {
         let by_type = self.mode == Mode::Type;
@@ -190,7 +184,7 @@ impl Mover {
                 self.candidates.insert(item.id, item);
             }
         }
-        self.refilter(filter);
+        self.after_room_read(filter);
     }
     pub(super) fn selection_actions(&mut self, ui: &mut Ui) {
         ui.row(|ui| {

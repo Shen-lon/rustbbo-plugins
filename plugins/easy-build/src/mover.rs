@@ -10,6 +10,7 @@ use crate::{club::Club, supply::Options};
 use acquire::Pending;
 mod classes;
 mod execution;
+mod highlights;
 pub(crate) mod inputs;
 mod levels;
 mod picker;
@@ -32,7 +33,9 @@ use run::Run;
 use std::collections::BTreeMap;
 
 type Selection = BTreeMap<FurniId, Furni>;
-// Separate selection cap for room reads and the 500-mark overlay budget.
+// A move needs live room reads and a bounded overlay. A selection does not.
+const HIGHLIGHT_LIMIT: usize = 5_000;
+const PAINT_LIMIT: usize = 2_000;
 const LIMIT: usize = 300;
 const CYAN: Color = Color::rgb(73, 226, 243);
 const RED: Color = Color::rgb(243, 67, 62);
@@ -118,6 +121,9 @@ pub(crate) struct Mover {
     pub(crate) terrain: Terrain,
     ghosts: BTreeMap<FurniId, (GhostId, Ghost)>,
     paints: BTreeMap<FurniId, Paint>,
+    grouped_rules: Option<usize>,
+    pending_filter: bool,
+    pending_paint: bool,
     dirty: bool,
     marks: std::cell::OnceCell<Vec<(Tile, Color, u8)>>,
     drag_floor: Option<Vec<Furni>>,
@@ -208,6 +214,9 @@ impl Mover {
         self.mode.preview() && !self.running()
     }
     pub fn needs_steps(&self) -> bool {
+        if self.pending_filter || self.pending_paint {
+            return true;
+        }
         if self.running() {
             return !matches!(self.pending, Some(Pending::Manual) if !self.stopping)
                 && !self

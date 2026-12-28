@@ -56,6 +56,14 @@ impl EasyBuild {
         self.save_request = None;
     }
 
+    // Closing a draft can park the selection. Restore it on a button or
+    // Escape, when Rustbbo allows starting the highlight cleanup timer.
+    pub(crate) fn finish_naming(&mut self) -> Option<SaveRequest> {
+        let request = self.save_request.take()?;
+        self.mover.resume_selection(&self.class_filter);
+        Some(request)
+    }
+
     fn confirm_save(&mut self, request: SaveRequest) -> Result<(), String> {
         let info = self.ready_room()?;
         if info.id != request.room {

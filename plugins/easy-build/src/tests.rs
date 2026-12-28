@@ -1267,6 +1267,7 @@ fn changing_the_selection_during_naming_requires_review() {
     c.click_tile((2, 8));
     c.open(panel).click("Save selection");
     assert!(c.open(EasyBuild::PANEL).shows("Preset name"));
+    c.wait(Duration::from_secs(8));
     c.open(EasyBuild::SELECTED_ITEMS)
         .click_slot(1)
         .click("Deselect");

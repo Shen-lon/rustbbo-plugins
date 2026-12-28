@@ -206,7 +206,7 @@ impl EasyBuild {
     }
 
     fn handle_escape(&mut self, press: &mut KeyPress) {
-        if self.save_request.take().is_some() {
+        if self.finish_naming().is_some() {
             press.cancel();
             return;
         }
@@ -340,7 +340,6 @@ impl EasyBuild {
             }
             return;
         }
-        self.tool.paste_note(ui);
         match self.library.view(ui, &self.latest, &self.last) {
             Some(library::Action::Preview(choice)) => {
                 if let Err(why) = choice.and_then(|choice| self.start_paste(choice)) {
@@ -439,12 +438,11 @@ impl EasyBuild {
             return Err("You need room building rights to paste.".into());
         }
         let opts = supply::Options::from_settings(&self.source, &self.stacking, &self.stack_size);
-        let (replacement, state_override) = match source {
-            LayoutSource::Library => (None, self.tool.state_override()?),
-            LayoutSource::Generated => (None, None),
-            LayoutSource::Replace(job) => (Some(*job), None),
+        let replacement = match source {
+            LayoutSource::Library | LayoutSource::Generated => None,
+            LayoutSource::Replace(job) => Some(*job),
         };
-        let prepared = if state_override.is_none() && replacement.is_none() {
+        let prepared = if replacement.is_none() {
             self.prepared.take()
         } else {
             None
@@ -454,7 +452,6 @@ impl EasyBuild {
         self.cancel_save_request();
         job.automatic = self.stacking == supply::AUTO;
         job.terrain = self.mover.terrain.clone();
-        job.state_override = state_override;
         job.wired_states = replacement.is_none() && self.tool.wired_states;
         job.replacement = replacement;
         if let Some(tile) = job.replacement.as_ref().map(|r| r.origin) {
@@ -491,6 +488,18 @@ impl EasyBuild {
         }
         ui.title("Move, Paste and Replace");
         supply::Source::picker(ui, &mut self.source);
+        if ui
+            .toggle("WIRED Inspect", &mut self.tool.wired_states)
+            .tip("Set states with WIRED Inspect when pasting")
+            .changed()
+        {
+            if self.tool.wired_states {
+                Wired.ask_variables();
+            }
+            if let Some(job) = self.importing.as_mut() {
+                job.wired_states = job.replacement.is_none() && self.tool.wired_states;
+            }
+        }
         self.stacking = supply::stacking_label(&self.stacking).into();
         ui.pick_text(
             "Stacking",
@@ -736,6 +745,9 @@ impl Events for EasyBuild {
         }
         self.mover
             .item_removed(removed.furni.id, &self.class_filter);
+        if self.mover.needs_steps() {
+            self.wake();
+        }
         if let Some(job) = self.importing.as_mut() {
             job.removed(&removed.furni)
         }
@@ -748,7 +760,11 @@ impl Events for EasyBuild {
     }
 
     fn furni_added(&mut self, added: &FurniAdded) {
+        self.mover.exclude_new_arrival(added.furni.id);
         self.mover.pickup_room_changed(added.furni.id, true);
+        if self.mover.needs_steps() {
+            self.wake();
+        }
         if self.tool_active() {
             self.tool.added(&added.furni);
         }
@@ -764,6 +780,9 @@ impl Events for EasyBuild {
 
     fn furni_moved(&mut self, moved: &FurniMoved) {
         self.mover.pickup_room_changed(moved.furni.id, false);
+        if self.mover.needs_steps() {
+            self.wake();
+        }
         self.mover.invalidate();
         if let Some(job) = self.importing.as_mut() {
             job.moved(&moved.furni)

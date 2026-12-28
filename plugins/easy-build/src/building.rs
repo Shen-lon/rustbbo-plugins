@@ -47,9 +47,7 @@ struct Request {
 pub(crate) struct Tool {
     state: Option<i32>,
     height_cm: Option<i32>,
-    class: String,
     pub(crate) wired_states: bool,
-    paste: bool,
     on_drop: bool,
     on_click: bool,
     sample: Sample,
@@ -80,35 +78,6 @@ fn name(f: &Furni) -> &str {
     }
 }
 impl Tool {
-    pub(crate) fn state_override(&self) -> Result<Option<(String, i32)>, String> {
-        if !self.paste {
-            return Ok(None);
-        }
-        let code = self.class.trim();
-        if !ordinary(code) {
-            return Err("Choose an ordinary floor type in Placing tools.".into());
-        }
-        let state = self
-            .state
-            .ok_or("Enter or copy a state in Placing tools.")?;
-        Ok(Some((code.into(), state)))
-    }
-    pub(crate) fn paste_note(&self, ui: &mut Ui) {
-        if self.paste {
-            match self.state_override() {
-                Ok(Some((code, state))) => {
-                    ui.text(format!("{code} will use state {state}.")).small();
-                }
-                Err(e) => {
-                    ui.text(e).small();
-                }
-                _ => {}
-            }
-        }
-        if self.wired_states {
-            ui.text("WIRED Inspect is on for Paste.").small();
-        }
-    }
     pub(crate) fn disarm(&mut self) {
         self.sample = Sample::None;
         self.on_click = false;
@@ -191,7 +160,7 @@ impl Tool {
                     .step(1.)
                     .tip("State")
                     .changed();
-                if changed || self.force_state || self.paste {
+                if changed || self.force_state {
                     self.state = Some(state);
                 }
                 edited |= changed && self.force_state;
@@ -314,37 +283,6 @@ impl Tool {
         }
         self.seen = Some(now);
         self.configure(ui, room.is_some() && Wired.can_edit());
-        ui.title("Paste");
-        ui.grid(2, |ui| {
-            if ui
-                .toggle("Override saved state", &mut self.paste)
-                .tip("Use the state above for one furniture class when pasting")
-                .changed()
-            {
-                self.sample = Sample::None;
-            }
-            if ui
-                .toggle("WIRED Inspect", &mut self.wired_states)
-                .tip("Set states with WIRED Inspect when pasting")
-                .changed()
-                && self.wired_states
-            {
-                Wired.ask_variables();
-            }
-        });
-        if self.paste {
-            ui.row(|ui| {
-                if !self.class.is_empty() {
-                    ui.furni_icon(&self.class).tip(&self.class);
-                }
-                ui.input("Furniture class", &mut self.class)
-                    .placeholder("Use Copy state to fill")
-                    .longest(100);
-            });
-            if let Err(e) = self.state_override() {
-                ui.text(e).small();
-            }
-        }
     }
 
     pub(crate) fn draw(&mut self, over: &mut Overlay) {
@@ -422,7 +360,6 @@ impl Tool {
                     return true;
                 }
                 self.state = Some(f.state);
-                self.class = f.class.code.clone();
                 self.status = format!("Copied state {} from {}.", f.state, name(f));
             }
             Sample::Height => {

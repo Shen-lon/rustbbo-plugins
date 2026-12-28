@@ -319,6 +319,24 @@ fn hovering_another_floor_updates_the_same_ids_and_preserves_layer_offsets() {
 }
 
 #[test]
+fn wired_inspect_can_be_switched_off_in_settings_during_a_preview() {
+    let panel = EasyBuild::PANEL;
+    let mut c = room(lamp(), &["lamp"]);
+    c.open(panel)
+        .click("Settings")
+        .toggle("WIRED Inspect")
+        .click("Done");
+    load(&mut c);
+    assert!(c.plugin().importing.as_ref().unwrap().wired_states);
+    c.open(panel)
+        .click("Settings")
+        .toggle("WIRED Inspect")
+        .click("Done");
+    assert!(!c.plugin().importing.as_ref().unwrap().wired_states);
+    no_live_changes(&c);
+}
+
+#[test]
 fn native_preview_uses_lowest_floor_saved_rotation_and_state_even_under_a_stack() {
     let mut c = room(
         json!({"furni":[

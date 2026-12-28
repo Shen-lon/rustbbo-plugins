@@ -3,6 +3,11 @@ use super::*;
 
 impl Mover {
     pub(super) fn clear_visuals(&mut self) {
+        self.pending_filter = false;
+        self.pending_paint = false;
+        if self.grouped_rules.is_some() || self.paints.len() > LIMIT {
+            self.clear_highlights();
+        }
         if self.previewing_pickup() {
             Scenery.clean_all();
             self.edit.menu = editing::Menu::Closed;

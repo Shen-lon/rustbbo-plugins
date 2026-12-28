@@ -3,7 +3,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 impl Mover {
-    /// Library or Placing tools has the pointer. Keep the selection without highlights.
+    /// Pause picking and hide highlights without dropping the selection.
     pub(crate) fn suspend(&mut self) {
         if self.running() {
             return;

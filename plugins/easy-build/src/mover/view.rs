@@ -181,6 +181,9 @@ impl Mover {
         if !self.edit.menu_active() && !self.edit.walls.is_empty() && !self.mode.preview() {
             let n = self.edit.walls.len();
             ui.title(format!("{} selected", crate::count(n, "wall item")));
+            if self.selected.is_empty() {
+                self.highlight_notice(ui, n);
+            }
             if n <= LIMIT {
                 self.wall_adjust(ui, positions);
             } else {
@@ -268,10 +271,7 @@ impl Mover {
             let total = n + self.edit.walls.len();
             if total > 0 {
                 ui.title(format!("{} selected", crate::count(total, "item")));
-                if total > LIMIT {
-                    ui.text(format!("Only the first {LIMIT} items are highlighted."))
-                        .small();
-                }
+                self.highlight_notice(ui, total);
                 ui.row(|ui| {
                     if ui.button("Preview pickup").clicked() {
                         self.preview_pickup();
@@ -288,10 +288,7 @@ impl Mover {
                 "floor item"
             };
             ui.title(format!("{} selected", crate::count(n, kind)));
-            if n > LIMIT {
-                ui.text(format!("Only the first {LIMIT} items are highlighted."))
-                    .small();
-            }
+            self.highlight_notice(ui, n + self.edit.walls.len());
             if self.copying()
                 && let Some(area) = self.rectangle
             {

@@ -70,14 +70,20 @@ impl EasyBuild {
             && self.importing.is_none()
             && self.mover.expires_at().is_some_and(|at| now > at)
         {
-            self.mover.leave_window();
+            if self.save_request.is_some() {
+                // A closed prompt retains its draft. Hide the highlights but
+                // keep the picks for the normal checks when Save is pressed.
+                self.mover.suspend();
+            } else {
+                self.mover.leave_window();
+            }
         }
         self.settings_picker.expire();
         self.sync_timers();
     }
 
     fn run_step(&mut self) {
-        if self.needs_steps() {
+        if self.needs_steps() && !self.mover.advance_selection(&self.class_filter) {
             self.repeat_nudge();
             self.advance();
         }

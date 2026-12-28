@@ -7,6 +7,8 @@ impl EasyBuild {
         let Some(request) = &mut self.save_request else {
             return;
         };
+        // The name prompt replaces the controls that normally keep picks alive.
+        self.mover.keep_alive();
         let scope = match (&request.selection, request.area) {
             (Some(items), _) => format!("Selection · {}", count(items.len(), "item")),
             (_, Some(area)) => area.label(),
@@ -26,12 +28,12 @@ impl EasyBuild {
         }
         ui.row(|ui| {
             if ui.button("Save").clicked() {
-                let request = self.save_request.take().unwrap();
+                let request = self.finish_naming().unwrap();
                 if let Err(why) = self.confirm_save(request) {
                     self.notice(why);
                 }
             } else if ui.button("Cancel").clicked() {
-                self.cancel_save_request();
+                self.finish_naming();
             }
         });
     }

@@ -374,7 +374,7 @@ fn placing_values_can_be_prepared_before_enabling_the_switches() {
     ] {
         assert!(!c.open(PANEL).is_on(label));
     }
-    assert!(c.plugin().tool.state_override().unwrap().is_none());
+    assert!(!c.plugin().tool.wired_states);
     assert!(!c.did(|| Wired.ask_variables()));
     c.open(PANEL).toggle("On click");
     assert!(!c.plugin().tool.captures(&Target::Furni(f.clone())));

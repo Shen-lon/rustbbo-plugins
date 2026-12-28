@@ -332,29 +332,25 @@ impl Mover {
                     .all()
                     .into_iter()
                     .filter(|f| !f.id.on_wall && f.tile.is_some() && d.matches(f))
-                    .take(LIMIT)
+                    .take(HIGHLIGHT_LIMIT.saturating_sub(d.pieces.len()))
                 {
                     next.insert(f.id, SELECTED);
                 }
             }
         } else {
-            for (&id, _) in d.targets.iter().filter(|(_, f)| d.matches(f)).take(LIMIT) {
+            for (&id, _) in d
+                .targets
+                .iter()
+                .filter(|(_, f)| d.matches(f))
+                .take(HIGHLIGHT_LIMIT.saturating_sub(d.pieces.len()))
+            {
                 next.insert(id, SELECTED);
             }
         }
-        for piece in &d.pieces {
+        for piece in d.pieces.iter().take(HIGHLIGHT_LIMIT) {
             next.entry(piece.id).or_insert(PATTERN);
         }
-        self.paints.retain(|id, _| {
-            if next.contains_key(id) {
-                return true;
-            }
-            Things::OneFurni(*id).clean();
-            false
-        });
-        for (id, paint) in next {
-            self.paint(id, paint);
-        }
+        self.highlight(next);
     }
     pub(super) fn replace_click(&mut self, target: &Target, under: Option<Tile>) -> bool {
         let d = &mut self.edit.draft;

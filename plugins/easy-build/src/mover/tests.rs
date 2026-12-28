@@ -701,6 +701,153 @@ fn wide_item_gets_full_coverage_even_when_the_anchor_is_occupied() {
 }
 
 #[test]
+fn save_highlights_five_thousand_without_painting_neighbours_or_new_arrivals() {
+    let mut items: Vec<_> = (1..=5000).map(|id| lamp(id, 4, 4, 0.)).collect();
+    let outside = lamp(5001, 5, 5, 0.);
+    items.push(outside.clone());
+    let mut c = room(&[]);
+    c.when(|| Furniture.all(), items);
+    let p = EasyBuild::PANEL;
+    c.open(p)
+        .tab("Presets")
+        .click("nav_save")
+        .pick("Multi-select", "Area");
+    c.click_tile((3, 3));
+    c.click_tile((4, 4));
+    c.wait(Duration::from_millis(350));
+    assert!(c.plugin().timer.is_stopped());
+    assert_eq!(c.plugin().mover.selected.len(), 5000);
+    assert_eq!(c.plugin().mover.paints.len(), 5000);
+    assert_eq!(c.plugin().mover.grouped_rules, Some(2));
+    assert!(c.did(|| Things::Furni.paint(&SELECTED)));
+    assert!(c.did(|| Things::OneFurni(outside.id).clean()));
+    assert!(!c.open(p).story().contains("items are highlighted"));
+    let new_item = lamp(5002, 4, 4, 0.);
+    c.happens(FurniAdded {
+        furni: new_item.clone(),
+    });
+    assert!(c.did(|| Things::OneFurni(new_item.id).clean()));
+    assert_eq!(c.plugin().mover.selected.len(), 5000);
+    c.forget();
+    c.open(p).click("Clear selection");
+    assert!(c.did(|| Scenery.clean_all()));
+    assert!(c.plugin().mover.grouped_rules.is_none());
+    assert!(c.plugin().mover.paints.is_empty());
+}
+
+#[test]
+fn stopping_a_large_selection_before_painting_does_not_restore_highlights() {
+    let mut c = room(&[]);
+    let items = (1..=2500).map(|id| lamp(id, 4, 4, 0.)).collect();
+    c.when(|| Furniture.all(), items);
+    let p = EasyBuild::PANEL;
+    c.open(p)
+        .tab("Presets")
+        .click("nav_save")
+        .pick("Multi-select", "Stack");
+    c.click_tile((4, 4));
+    assert!(c.plugin().timer.is_running());
+    c.command(":abort");
+    c.wait(Duration::from_secs(3));
+    assert!(c.plugin().mover.selected.is_empty() && c.plugin().mover.paints.is_empty());
+    assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());
+    assert!(!c.did(|| Things::Furni.paint(&SELECTED)));
+}
+
+#[test]
+fn sparse_highlights_only_group_fully_selected_classes_and_fall_back_safely() {
+    let mut c = room(&[]);
+    let mut items: Vec<_> = (1..=4200).map(|id| lamp(id, 3, 3, 0.)).collect();
+    for f in &mut items[2100..] {
+        f.class.code = "chair".into();
+    }
+    let mut mover = Mover::default();
+    let next: BTreeMap<_, _> = items[..2100].iter().map(|f| (f.id, SELECTED)).collect();
+    c.when(|| Furniture.all(), items.clone());
+    mover.highlight(next.clone());
+    assert!(mover.advance_selection(&ClassFilter::default()));
+    assert!(c.did(|| Things::Class("lamp".into()).paint(&SELECTED)));
+    assert_eq!(mover.grouped_rules, Some(1));
+    c.forget();
+    items[2100].class.code = "lamp".into();
+    c.when(|| Furniture.all(), items);
+    mover.highlight(next);
+    assert!(mover.advance_selection(&ClassFilter::default()));
+    assert!(c.did(|| Scenery.clean_all()));
+    assert!(!c.did(|| Things::Class("lamp".into()).paint(&SELECTED)));
+    assert_eq!(mover.grouped_rules, None);
+    assert_eq!(mover.paints.len(), PAINT_LIMIT);
+    assert!(!mover.paints.contains_key(&2101.into()));
+}
+
+#[test]
+fn save_prompt_keeps_the_exact_group_highlighted_while_naming_or_waiting() {
+    let panel = EasyBuild::PANEL;
+    let mut items = [lamp(1, 2, 2, 0.), lamp(2, 3, 2, 0.), lamp(3, 4, 2, 0.)];
+    items[1].class.code = "unselected".into();
+    for name in ["My lamps", ""] {
+        let mut c = room(&items);
+        c.open(panel)
+            .tab("Presets")
+            .click("nav_save")
+            .pick("Multi-select", "Items");
+        pick(&mut c, &items[0]);
+        pick(&mut c, &items[2]);
+        c.open(panel).click("Save selection");
+        c.wait(Duration::from_secs(8));
+        if !name.is_empty() {
+            c.open(panel).write("Preset name", name);
+        }
+        c.wait(Duration::from_secs(30));
+        assert_eq!(c.plugin().mover.selected.len(), 2);
+        assert_eq!(c.plugin().mover.paints.len(), 2);
+        assert!(c.plugin().timer.is_stopped());
+        assert!(Storage.names().is_empty() && c.plugin().latest.is_empty());
+        c.open(panel).click("Save");
+        c.wait(Duration::from_secs(3));
+        let bytes = &c.plugin().latest;
+        let json: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        let furni = json["furni"].as_array().unwrap();
+        assert_eq!(furni.len(), 2);
+        assert!(furni.iter().all(|f| f["className"] == "lamp"));
+        if name.is_empty() {
+            assert!(Storage.names().is_empty());
+        } else {
+            assert_eq!(Storage.read_bytes("My-lamps.json").as_ref(), Some(bytes));
+        }
+    }
+}
+
+#[test]
+fn save_prompt_parks_the_group_when_closed_and_resumes_it_with_the_draft() {
+    let panel = EasyBuild::PANEL;
+    let mut c = room(&[lamp(1, 2, 2, 0.), lamp(2, 4, 2, 0.)]);
+    c.open(panel)
+        .tab("Presets")
+        .click("nav_save")
+        .pick("Multi-select", "Area");
+    c.click_tile((1, 1));
+    c.click_tile((5, 3));
+    c.open(panel).click("Save selection");
+    c.open(panel).write("Preset name", "Room lights");
+    c.close(panel);
+    c.wait(Duration::from_secs(10));
+    assert!(c.plugin().mover.paints.is_empty());
+    assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());
+    assert!(Storage.names().is_empty());
+    c.command(":ez");
+    assert_eq!(c.open(panel).value("Preset name"), "Room lights");
+    assert_eq!(c.plugin().mover.selected.len(), 2);
+    c.open(panel).click("Save");
+    c.wait(Duration::from_secs(3));
+    assert_eq!(c.plugin().mover.paints.len(), 2);
+    let bytes = Storage.read_bytes("Room-lights.json").unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["furni"].as_array().unwrap().len(), 2);
+    assert_eq!(json["furni"][0]["location"]["x"], 1);
+}
+
+#[test]
 fn copy_and_move_edit_the_same_mixed_selection_without_copying_neighbours() {
     let panel = EasyBuild::PANEL;
     let mut items = [
@@ -2204,18 +2351,23 @@ fn lab_ui_wall_selection_and_paste_options() {
             .click("nav_library")
             .shows("Placement options")
     );
-    c.open(p)
-        .tab("Build tools")
-        .click("nav_placing")
-        .toggle("Override saved state")
-        .write("Furniture class", "lamp")
-        .number("State", 3);
-    assert_eq!(
-        c.plugin().tool.state_override().unwrap(),
-        Some(("lamp".into(), 3))
-    );
-    c.open(p).toggle("Override saved state");
-    assert_eq!(c.plugin().tool.state_override().unwrap(), None);
+    c.open(p).tab("Build tools").click("nav_placing");
+    for label in [
+        "Paste",
+        "Override saved state",
+        "Furniture class",
+        "WIRED Inspect",
+    ] {
+        assert!(!c.open(p).shows(label));
+    }
+    assert!(!c.open(p).click("Settings").is_on("WIRED Inspect"));
+    c.open(p).toggle("WIRED Inspect");
+    assert!(c.did(|| Wired.ask_variables()));
+    assert!(c.plugin().tool.wired_states);
+    c.open(p).click("Done");
+    assert!(!c.open(p).shows("WIRED Inspect"));
+    c.happens(RoomLeft { id: 1 });
+    assert!(!c.plugin().tool.wired_states);
 }
 
 #[test]
@@ -2233,18 +2385,12 @@ fn lab_ui_sample_state_and_height_without_writing() {
         .click("Copy state");
     pick(&mut c, &f);
     assert!(c.open(p).story().contains("Copied state 7"));
-    assert_eq!(c.plugin().tool.state_override().unwrap(), None);
-    c.open(p).toggle("Override saved state");
-    assert_eq!(
-        c.plugin().tool.state_override().unwrap(),
-        Some(("lamp".into(), 7))
-    );
     c.open(p).toggle("Force altitude").click("Copy height");
     pick(&mut c, &f);
     assert!(c.open(p).story().contains("Copied height 1.25"));
     assert!(!c.open(p).shows("Hover to change altitude"));
     c.open(p).tab("Presets").click("nav_library");
-    assert!(c.open(p).story().contains("lamp will use state 7"));
+    assert!(!c.open(p).story().contains("lamp will use state 7"));
     c.open(p).tab("Build tools").click("nav_placing");
     assert!(!c.open(p).story().contains("Hold over a piece"));
     assert!(c.done().iter().all(|v| !v.contains("set_value")));

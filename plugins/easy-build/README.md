@@ -7,12 +7,14 @@ Ezbuilder follows your hotel language and supports English, Spanish, Portuguese,
 
 ## Copy a build
 
-1. In **Presets → Save**, choose **Area** and click two opposite corners. You can also select individual items or choose **Save whole room**.
-2. Save with a name to keep the preset in your local library. Leave the name blank for a temporary copy that lasts until the next copy or restart.
+1. In **Presets → Save**, pick individual items or use **Area** to select two opposite corners. Choose **Save selection** to copy those items or **Save whole room** to copy everything.
+2. Your picks stay highlighted while you enter a name. Save with a name to keep the preset in your local library, or leave it blank for a temporary copy that lasts until the next copy or restart.
 3. In **Library**, click a preset name or choose **Last copy**. To import a G-Preset JSON file, copy its contents and choose **From clipboard**.
 4. Position and rotate the preview. Check the furniture requirements and confirm the paste. You need editing rights and access to the items through your inventory or Builders' Club.
 
 WIRED inspection rights let you read the WIRED setup when copying. **Keep outside links** preserves links to furniture outside the preset when copying and pasting within the same room.
+
+Paste and Duplicate use the saved furniture states. To set states directly, turn on **Settings → WIRED Inspect**. This requires WIRED editing rights and the room's `@state` variable. The setting starts off and resets when you leave the room.
 
 If a trigger or WIRED setup pauses, fix the problem in the room, close the WIRED editor and choose **Retry** to continue from that step. Some links require matching variables and add-ons in the destination room.
 
@@ -24,6 +26,8 @@ If a trigger or WIRED setup pauses, fix the problem in the room, close the WIRED
 | Pick up | Preview the room with the selection hidden. Go back to adjust it or confirm pickup. |
 | Replace | Swap each selected piece for a single item or a pattern. For example, replace a 2 × 2 tile with four colored blocks. |
 | Placing tools | Apply the properties you enable, such as height, rotation, state or color, on click or drop. |
+
+Ezbuilder highlights up to 5,000 selected pieces. If the selection is too scattered to group within Rustbbo's 2,000 paint rules, the panel shows how many pieces are highlighted. **Save selection** still includes every selected piece. Move has a separate limit of 300 pieces.
 
 Use **Settings** to choose your furniture source and stack tile. Automatic stacking defaults to a 4 × 4 tile. Keep a spare available and leave space for it.
 

@@ -135,9 +135,7 @@ impl Import {
             }
         }
         if self.wired_states && !crate::inspect::available("@state") {
-            return Err(
-                "WIRED @state unavailable. Turn off WIRED Inspect in Placing tools.".into(),
-            );
+            return Err("WIRED @state unavailable. Turn off WIRED Inspect in Settings.".into());
         }
         Ok(())
     }
