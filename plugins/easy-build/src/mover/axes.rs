@@ -3,7 +3,7 @@
 use super::{Mode, Mover};
 use plugins::prelude::*;
 
-struct Axes {
+pub(crate) struct Axes {
     at: Tile,
     height: f32,
     arms: Vec<(usize, Tile)>,
@@ -11,9 +11,19 @@ struct Axes {
 
 // The pointer reports the floor under a sprite. In isometric projection a
 // rise of one unit has the same screen displacement as (-1,-1) on the floor.
-pub(super) fn floor_point(t: Tile) -> Tile {
+pub(crate) fn floor_point(t: Tile) -> Tile {
     let z = Room.floor_height(t).unwrap_or_default().round() as i32;
     (t.x - z, t.y - z).into()
+}
+
+// The three handles use the same projected pointer motion for every preview.
+pub(crate) fn distance(axis: usize, start: Tile, point: Tile) -> i32 {
+    let (dx, dy) = (point.x - start.x, point.y - start.y);
+    match axis {
+        0 => dx,
+        1 => dy,
+        _ => -50 * (dx + dy),
+    }
 }
 
 impl Mover {
@@ -36,12 +46,32 @@ impl Mover {
                     .map(|f| f.height)
                     .min_by(f32::total_cmp)
             })?;
+        Some(Axes::new(at, height, self.offset.stack))
+    }
+
+    pub(super) fn axis_at(&self, point: Tile) -> Option<usize> {
+        self.axes()?.hit(point)
+    }
+
+    pub(super) fn draw_axes(&self, over: &mut Overlay) {
+        let active = match self.mode {
+            Mode::Axis(i, ..) => Some(i),
+            _ => None,
+        };
+        if let Some(axes) = self.axes() {
+            axes.draw(over, active);
+        }
+    }
+}
+
+impl Axes {
+    pub(crate) fn new(at: Tile, height: f32, stack: bool) -> Self {
         let lift = (height - Room.floor_height(at).unwrap_or_default()).round() as i32;
         let mut arms = Vec::with_capacity(3);
         // Even at maximum zoom the three arms fit within 100 overlay marks.
         let reach = if Camera.zoom() == Zoom::Sixteen { 1 } else { 2 };
         for (i, (dx, dy)) in [(1, 0), (0, 1), (-1, -1)].into_iter().enumerate() {
-            if i == 2 && !self.offset.stack {
+            if i == 2 && !stack {
                 break;
             }
             // Near a wall prefer the direction with a clickable floor behind
@@ -61,33 +91,31 @@ impl Mover {
                 },
             ));
         }
-        Some(Axes { at, height, arms })
+        Self { at, height, arms }
     }
 
-    pub(super) fn axis_at(&self, point: Tile) -> Option<usize> {
-        let axes = self.axes()?;
+    pub(crate) fn hit(&self, point: Tile) -> Option<usize> {
         // A fractional elevation can put a button on a seam between tiles.
-        axes.arms.iter().find_map(|&(i, d)| {
-            let dx = (axes.at.x + d.x - point.x) as f32 - axes.height;
-            let dy = (axes.at.y + d.y - point.y) as f32 - axes.height;
+        self.arms.iter().find_map(|&(i, d)| {
+            let dx = (self.at.x + d.x - point.x) as f32 - self.height;
+            let dy = (self.at.y + d.y - point.y) as f32 - self.height;
             (dx.abs() <= 0.6 && dy.abs() <= 0.6).then_some(i)
         })
     }
 
-    pub(super) fn draw_axes(&self, over: &mut Overlay) {
-        let Some(axes) = self.axes() else { return };
+    pub(crate) fn draw(&self, over: &mut Overlay, active: Option<usize>) {
         let unit = crate::markers::pixel_unit();
-        let top = Room.height(axes.at).unwrap_or_default();
-        let base = ((top - axes.height) * unit as f32).round() as i32;
-        for &(i, delta) in &axes.arms {
+        let top = Room.height(self.at).unwrap_or_default();
+        let base = ((top - self.height) * unit as f32).round() as i32;
+        for &(i, delta) in &self.arms {
             let right = (delta.x - delta.y) * unit;
             let down = (delta.x + delta.y) * unit / 2;
-            let opacity = if matches!(self.mode, Mode::Axis(active,..) if active != i) {
+            let opacity = if active.is_some_and(|id| id != i) {
                 55
             } else {
                 100
             };
-            let pressed = matches!(self.mode, Mode::Axis(active, ..) if active == i);
+            let pressed = active == Some(i);
             let button = match (i, pressed) {
                 (0, false) => image!("key-x.png"),
                 (0, true) => image!("key-x-down.png"),
@@ -107,17 +135,17 @@ impl Mover {
             for k in 0..parts {
                 let x = right * (2 * k + 1) / (2 * parts);
                 let y = down * (2 * k + 1) / (2 * parts);
-                over.tile(axes.at)
+                over.tile(self.at)
                     .image(strip.clone())
                     .moved(x, base + y + centre)
                     .opacity(opacity);
             }
-            over.tile(axes.at)
+            over.tile(self.at)
                 .image(button)
                 .moved(right, base + down + 18)
                 .opacity(opacity);
         }
-        over.tile(axes.at)
+        over.tile(self.at)
             .image(image!("axis-hub.png"))
             .moved(0, base + 10);
     }

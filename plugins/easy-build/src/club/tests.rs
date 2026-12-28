@@ -1023,7 +1023,7 @@ fn replace_prefers_bc_with_an_identical_inventory_copy_and_shows_actual_source()
         .click("Settings")
         .pick("Furniture source", "Prefer Builders' Club")
         .click("Done");
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(p).pick("Multi-select", "Items");
     c.happens(Click::new(
         Target::Furni(old.clone()),

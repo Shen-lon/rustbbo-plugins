@@ -122,6 +122,14 @@ impl Mover {
                     self.edit.height.stop();
                     self.classes.pick = None;
                 }
+                if self.tool == super::Tool::Move
+                    && self.mode == Mode::Ready
+                    && self.candidates.is_empty()
+                    && self.edit.walls.is_empty()
+                    && ui.link("Quick move").clicked()
+                {
+                    self.quick(super::Quick::Item);
+                }
                 if self.copying()
                     && ui
                         .button("Save whole room")

@@ -27,19 +27,6 @@ pub(crate) enum Snapshot {
 }
 
 impl EasyBuild {
-    pub(crate) fn select_area(&mut self) {
-        match self.ready_room() {
-            Ok(info) => {
-                self.changing_settings = false;
-                self.settings_picker = Default::default();
-                self.status.clear();
-                self.next_tab = Some("Copy");
-                self.mover.start_area(info.id, &self.class_filter);
-            }
-            Err(error) => self.notice(error),
-        }
-    }
-
     pub(crate) fn request_save(
         &mut self,
         area: Option<Area>,
@@ -61,14 +48,12 @@ impl EasyBuild {
             selection,
             name: String::new(),
         });
-        Self::PRESET_NAME.open();
+        Self::PANEL.open();
         Ok(())
     }
 
     pub(crate) fn cancel_save_request(&mut self) {
-        if self.save_request.take().is_some() {
-            Self::PRESET_NAME.close();
-        }
+        self.save_request = None;
     }
 
     fn confirm_save(&mut self, request: SaveRequest) -> Result<(), String> {
@@ -180,8 +165,31 @@ impl EasyBuild {
                 .ok_or("Room changed.")?;
             job.capture_room(&info)?;
         }
+        // Enabled after entry? The initial WiredPermissions may have been
+        // missed. Ask through Rustbbo's own read-gated API before opening
+        // any boxes. Its public variable list lacks the IDs needed for export.
+        if job.layout.next().is_some() && self.wired_read.is_none() && !Wired.can_edit() {
+            job.checking_read = Some(Clock.open_for());
+            Wired.ask_variables();
+        }
         self.job = Some(job);
         Ok(())
+    }
+
+    pub(crate) fn inspection_changed(&mut self, allowed: bool) {
+        self.wired_read = Some(allowed);
+        let Some(job) = self.job.as_mut().filter(|j| j.layout.next().is_some()) else {
+            return;
+        };
+        job.checking_read = None;
+        if allowed {
+            job.awaiting_choice = false;
+        } else {
+            // Invalidate an outstanding request before a late editor reply.
+            job.ask_about_wired();
+            Self::PANEL.open();
+        }
+        self.sync_timers();
     }
 
     fn save(&mut self, job: Export, bytes: Vec<u8>) -> Result<(), String> {
@@ -193,7 +201,6 @@ impl EasyBuild {
             {
                 return Err("Duplicate stopped because settings or links would be lost. Review the selection in Save.".into());
             }
-            self.library.requested = None;
             self.start_layout(("Duplicate".into(), bytes), crate::LayoutSource::Generated)?;
             self.next_tab = Some("Paste");
             return Ok(());
@@ -215,7 +222,7 @@ impl EasyBuild {
         } else if layout.area.is_none() {
             summary.push_str(", floorplan unavailable");
         }
-        let (notice, mut msg) = if temporary {
+        let (mut notice, mut msg) = if temporary {
             (
                 "Saved temporarily to Last copy.".to_owned(),
                 format!("Copied {summary} to Last copy. No file saved."),
@@ -233,6 +240,19 @@ impl EasyBuild {
             )
         };
         self.label.clear();
+        if layout.area.is_none() && layout.preset.floorplan.is_none() {
+            notice.push_str(" Floorplan omitted.");
+            if let Some(reason) = &job.omitted_floor {
+                let detail = format!(" {reason}");
+                notice.push_str(&detail);
+                msg.push_str(&detail);
+            }
+        }
+        if job.original_heights {
+            let warning = " Kept original heights. Check the paste preview.";
+            notice.push_str(warning);
+            msg.push_str(warning);
+        }
         if layout.preset.floorplan.is_some() && layout.floor_count() > 0 {
             msg.push_str(" Floorplan included.");
         }
@@ -297,8 +317,13 @@ impl EasyBuild {
         if job.awaiting_choice {
             return;
         }
-        // Only boxes inside the filtered selection require an editor read.
-        if job.layout.next().is_some() && !Wired.can_edit() {
+        // An explicit inspection permission takes precedence over edit rights.
+        if job.layout.next().is_some() && !self.wired_read.unwrap_or_else(|| Wired.can_edit()) {
+            if job.checking_read.is_some_and(|sent| {
+                Clock.open_for().saturating_sub(sent) < std::time::Duration::from_millis(400)
+            }) {
+                return;
+            }
             job.ask_about_wired();
             Self::PANEL.open();
             return;
@@ -336,7 +361,8 @@ impl EasyBuild {
                 {
                     Chat.notice(format!("Skipped while copying. {reason}"));
                 } else if let Some(reason) = &job.paused {
-                    let message = format!("Copy paused. {reason} Open :copy for options.");
+                    Self::PANEL.open();
+                    let message = format!("Copy paused. {reason} Check Ezbuilder for options.");
                     self.notice(message);
                 }
             }

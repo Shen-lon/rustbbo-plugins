@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "easy-build"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "plugins",
  "postcard",

@@ -187,7 +187,7 @@ fn cleanup_reload_finishes_without_restarting_paste() {
 fn stop_command_during_reload_prevents_any_later_resume() {
     let mut c = with_pad(true);
     c.happens(RoomLeft { id: 1 });
-    c.command(":stopbuild");
+    c.command(":abort");
     assert!(c.plugin().importing.is_none());
     reenter(&mut c, 1);
     c.happens(floor_reply(PAD_MAP, -1));
@@ -572,8 +572,11 @@ fn saved_door_and_manual_override_use_all_eight_directions() {
 #[test]
 fn whole_room_captures_reported_entrance_and_direction() {
     let mut c = room(lamp(), &[]);
-    c.command(":exportroom");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(EasyBuild::PANEL).click("Save");
     assert!(c.did(|| Outgoing::GetRoomEntryTile.send(())));
     c.happens(entry_reply(2, 3, 7));
     c.wait(Duration::from_secs(2));
@@ -802,21 +805,27 @@ fn floorplan_saves_base_heights_and_holes_but_never_for_area_copies() {
     c.when(|| Furniture.all(), vec![f]);
     c.when(|| Room.tiles(), vec![(0, 0).into(), (3, 4).into()]);
     c.when(|| Room.floor_height((3, 4)), Some(10.));
-    c.command(":exportroom");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     let save: Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     let map = save["floorplan"]["map"].as_str().unwrap();
     assert!(map.starts_with("0x") && map.split('\r').nth(4).unwrap().starts_with("xxxa"));
     assert_eq!(save["floorplan"]["origin"], json!([3, 4]));
-    c.command(":exportarea 3 4 3 4");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    crate::tests::save_area(&mut c, (3, 4), (3, 4));
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     let save: Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert!(save.get("floorplan").is_none());
     c.when(|| Furniture.all(), Vec::new());
-    c.command(":exportroom");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     let empty: Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert_eq!(empty["furni"], json!([]));

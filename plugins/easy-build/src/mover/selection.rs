@@ -60,15 +60,6 @@ impl Mover {
         self.tool == Tool::Save
     }
 
-    pub fn start_area(&mut self, room: i32, filter: &ClassFilter) {
-        self.switch_tool(Tool::Save, filter);
-        self.room = Some(room);
-        self.seen = Some(Clock.open_for());
-        self.mode = Mode::Area(None);
-        self.classes.pick = None;
-        self.message.clear();
-    }
-
     pub(super) fn pick_area(&mut self, area: Area, filter: &ClassFilter) {
         let was_empty = self.candidates.is_empty();
         self.group(

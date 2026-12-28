@@ -72,8 +72,16 @@ impl Import {
             // Remove leftover selection paint before reserving one layer per ID.
             Scenery.clean_all();
         }
-        self.ghosts
-            .show(origin, &self.preset, &self.cart, Some(0.), false, style);
+        self.ghosts.show(
+            origin,
+            &self.preset,
+            &self.cart,
+            preview::Elevation {
+                floor: Some(0.),
+                ..Default::default()
+            },
+            style,
+        );
         if !self.originals_hidden && self.ghosts.base(origin).is_some() {
             for original in &job.originals {
                 Things::OneFurni(original.id).paint(&Paint::new().hide());
@@ -82,7 +90,7 @@ impl Import {
         }
     }
 
-    fn preview_origin(&self) -> Option<Tile> {
+    pub(super) fn preview_origin(&self) -> Option<Tile> {
         if self.picker == Picking::Origin {
             preview::under_pointer()
         } else {
@@ -99,7 +107,11 @@ impl Import {
     }
 
     pub(super) fn update_ghosts(&mut self, info: &RoomInfo, style: Style) {
-        if self.stage == Stage::Check || !preview::use_ghosts(&self.preset.furni, style) {
+        if self.stage == Stage::Check || (self.stage == Stage::Preview && self.anchor.is_some()) {
+            return;
+        }
+        if self.height_error().is_some() {
+            self.clear_ghosts();
             return;
         }
         let Some(origin) = self
@@ -109,13 +121,21 @@ impl Import {
             self.clear_ghosts();
             return;
         };
+        self.check_ground(info, origin);
+        if !preview::use_ghosts(&self.preset.furni, style) {
+            return;
+        }
         let pinned = (self.stage == Stage::Ready).then_some(self.base);
         self.ghosts.show(
             origin,
             &self.preset,
             &self.cart,
-            pinned,
-            self.flat_ghosts,
+            preview::Elevation {
+                floor: pinned,
+                lift: self.adjust.lift(),
+                flat: self.flat_ghosts,
+                blocked: &self.ground.blocked,
+            },
             style,
         );
     }
@@ -143,6 +163,9 @@ impl Import {
             && let Some(origin) = self.preview_origin()
         {
             let area = self.area(origin);
+            if let Some(axes) = self.axes() {
+                axes.draw(over, self.adjust.active());
+            }
             let heights = !self.flat_ghosts && self.ghosts.base(origin).is_some();
             let start = format!("Start ({}, {})", origin.x, origin.y);
             if heights {
@@ -157,7 +180,14 @@ impl Import {
                     crate::markers::draw(over, &self.preset.furni, origin, base);
                 }
             } else {
-                area.draw(over);
+                area.draw_with_limit(
+                    over,
+                    if self.ground.blocked.is_empty() {
+                        190
+                    } else {
+                        115
+                    },
+                );
                 over.tile(origin)
                     .text(start)
                     .background(Color::rgb(20, 83, 103))
@@ -174,11 +204,17 @@ impl Import {
                         .opacity(53);
                 }
             }
+            if !heights {
+                self.draw_conflicts(over, origin);
+            }
         }
         let hint = match self.picker {
             Picking::Origin => "Click where to paste. Esc cancels.",
             Picking::Helper => "Click your stack tile outside the layout",
             Picking::Area => "Click an empty spot for the triggers.",
+            Picking::None if self.adjust.active().is_some() => {
+                "Click a destination to pin the preview."
+            }
             Picking::None => "Check the preview. Esc clears it.",
         };
         over.corner(Corner::TopLeft)

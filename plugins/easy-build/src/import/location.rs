@@ -33,11 +33,13 @@ impl Import {
     }
 
     pub(super) fn pick(&mut self, mode: Picking) {
+        self.adjust.release();
         self.trigger_review = false;
         self.picker = mode;
         self.expires = Clock.open_for() + Duration::from_secs(120);
         self.message.clear();
         if mode == Picking::Origin {
+            self.ground = Default::default();
             self.clear_ghosts();
             self.direct = false;
             self.anchor = None;
@@ -179,7 +181,7 @@ impl Import {
     }
 
     pub fn choose(&mut self, target: &Target, under: Option<Tile>) -> bool {
-        if self.using_saved_position() {
+        if self.using_saved_position() || self.trigger_review {
             return false;
         }
         if matches!(target, Target::Window | Target::Wall) {
@@ -195,14 +197,18 @@ impl Import {
             return matches!(target, Target::Tile(_) | Target::Furni(_));
         }
         if self.picker == Picking::None {
+            if self.replacement.is_none() && self.handle_click(under.unwrap_or(tile)) {
+                return true;
+            }
             if self.stage == Stage::Check {
                 return matches!(target, Target::Tile(_) | Target::Furni(_));
             }
-            if self.stage != Stage::Ready
-                || self.recipe.trigger_count != 0
-                || self.helper.is_some()
-                || !matches!(target, Target::Tile(_) | Target::Furni(_))
-            {
+            let can_repin = match self.stage {
+                Stage::Preview => self.anchor.is_some(),
+                Stage::Ready => self.recipe.trigger_count == 0 && self.helper.is_none(),
+                _ => false,
+            };
+            if !can_repin || !matches!(target, Target::Tile(_) | Target::Furni(_)) {
                 return false;
             }
             if self.anchor == Some(tile) {
@@ -219,22 +225,36 @@ impl Import {
         true
     }
 
-    fn choose_at(&mut self, target: &Target, tile: Tile) -> Result<(), String> {
+    // Clicks, typed coordinates, key repeats and handle drags all invalidate
+    // the same floor scan. Keep the last valid pin on out-of-room input.
+    pub(super) fn pin(&mut self, tile: Tile) -> Result<(), String> {
         let info = Room
             .info()
             .filter(|r| r.id == self.room)
             .ok_or("Room changed.")?;
+        self.area(tile).validate(&info)?;
+        self.ground.invalidate();
+        self.coords = [tile.x.to_string(), tile.y.to_string()];
+        self.anchor = Some(tile);
+        self.checked = 0;
+        self.base = f32::INFINITY;
+        self.direct = false;
+        self.picker = Picking::None;
+        self.stage = Stage::Check;
+        self.expires = Clock.open_for() + Duration::from_secs(120);
+        self.message.clear();
+        Ok(())
+    }
+
+    fn choose_at(&mut self, target: &Target, tile: Tile) -> Result<(), String> {
         if self.picker == Picking::Origin {
-            self.area(tile).validate(&info)?;
-            self.coords = [tile.x.to_string(), tile.y.to_string()];
-            if self.ghosts.at() != Some(tile) {
-                self.clear_ghosts();
-            }
-            self.anchor = Some(tile);
-            self.checked = 0;
-            self.base = f32::INFINITY;
-            self.stage = Stage::Check;
-        } else if self.picker == Picking::Area {
+            return self.pin(tile);
+        }
+        let info = Room
+            .info()
+            .filter(|r| r.id == self.room)
+            .ok_or("Room changed.")?;
+        if self.picker == Picking::Area {
             // Prefer a single click. If only the triggers fit, keep their spot
             // and search the rest of the room for the spare.
             match self.find_space(&info, tile) {
@@ -335,14 +355,26 @@ impl Import {
                 return Ok(());
             }
             let info = Room.info().ok_or("Room changed.")?;
+            // Moving a layout can cover a previously selected work area.
+            if self
+                .helper
+                .as_ref()
+                .is_some_and(|f| self.validate_helper(f, &info).is_err())
+            {
+                self.parking = None;
+                self.helper = None;
+            }
+            if self.staging.is_some() && self.validate_space(&info).is_err() {
+                self.staging = None;
+            }
             self.direct = self.direct_landing(origin, &info);
             if self.direct {
                 self.parking = None;
-            } else if self.recipe.trigger_count > 0 {
+            } else if self.recipe.trigger_count > 0 && self.staging.is_none() {
                 self.pick(Picking::Area);
             } else if self.options.drop_spare {
                 self.auto_spare(&info, origin);
-            } else if self.options.stack.is_some() {
+            } else if self.options.stack.is_some() && self.helper.is_none() {
                 self.pick(Picking::Helper);
             }
         }

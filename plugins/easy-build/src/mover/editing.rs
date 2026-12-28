@@ -95,7 +95,7 @@ impl Mover {
         self.edit.menu = Menu::Pickup;
         self.message.clear();
         self.marks.take();
-        // This tool owns Ez-Builer's scenery until the preview closes.
+        // This tool owns Ezbuilder's scenery until the preview closes.
         // Per-item clean calls can leave bare layers in the paint budget.
         self.paints.clear();
         Scenery.clean_all();

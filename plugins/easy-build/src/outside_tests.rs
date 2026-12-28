@@ -34,7 +34,7 @@ fn selection(area: Option<Area>, room: Option<i32>) -> Layout {
 }
 
 fn area() -> Option<Area> {
-    Some(Area::parse("3 7 9 9").unwrap())
+    Some(Area::between((3, 7).into(), (9, 9).into()))
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn selected_wired_keeps_a_link_to_an_unpicked_item_on_the_same_tile() {
         .is_cancelled()
     );
     c.open(panel).click("Save selection");
-    c.open(EasyBuild::PRESET_NAME)
+    c.open(EasyBuild::PANEL)
         .write("Preset name", "One wired")
         .click("Save");
     c.wait(Duration::from_secs(1));
@@ -94,7 +94,7 @@ fn area_always_keeps_outside_links_and_export_all_still_remaps_everything() {
     assert!(c.click_tile((9, 8)).is_cancelled());
     assert!(c.click_tile((9, 8)).is_cancelled());
     c.open(EasyBuild::PANEL).click("Save selection");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     let partial = complete(&mut c);
     assert_eq!(partial["furni"].as_array().unwrap().len(), 1);
     let addon = &partial["wired"]["addons"][0];
@@ -107,7 +107,7 @@ fn area_always_keeps_outside_links_and_export_all_still_remaps_everything() {
         })
     );
     c.open(EasyBuild::PANEL).click("Save whole room");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     let full = complete(&mut c);
     assert_eq!(full["furni"].as_array().unwrap().len(), 2);
     let addon = &full["wired"]["addons"][0];
@@ -251,7 +251,13 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
         if remove == "ignore outside" {
             c.when(|| Furniture.with_id(1.into()), None);
             c.when(|| Furniture.with_id(2.into()), None);
-            c.open(EasyBuild::PANEL).toggle("Keep outside links");
+            let mut library = c.open(EasyBuild::PANEL);
+            assert!(
+                library
+                    .story()
+                    .contains("Keeps WIRED linked to furni outside the preset.")
+            );
+            library.toggle("Keep outside links");
         }
         c.open(EasyBuild::PANEL).click("From clipboard");
         c.wait(Duration::from_secs(3));

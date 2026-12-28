@@ -6,7 +6,7 @@ const SECOND: Duration = Duration::from_secs(1);
 #[test]
 fn build_opens_copy_paste_move_with_shared_settings_and_no_duplicate_actions() {
     let mut c = room(lamp(), &["lamp"]);
-    c.command(":build");
+    c.command(":ezbuilder");
     let story = c.open(PANEL).story();
     assert!(
         story.contains("Multi-select")
@@ -99,13 +99,13 @@ fn last_copy_can_be_repositioned_and_reopened_from_the_same_window() {
             ..Default::default()
         }],
     );
-    c.command(":copy");
+    c.open(EasyBuild::PANEL).tab("Presets").click("nav_save");
     c.open(PANEL).pick("Multi-select", "Area");
     c.click_tile((7, 8));
     c.open(PANEL)
         .click("Use just this tile")
         .click("Save selection");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(4));
     c.open(PANEL).click("Paste last copy");
     c.wait(Duration::from_secs(3));
@@ -184,7 +184,7 @@ fn library_lists_names_as_rows_and_opens_only_the_clicked_preset() {
         || Storage.names(),
         vec!["Zen.json".into(), "bedroom.json".into(), "notes.txt".into()],
     );
-    c.command(":paste");
+    c.open(EasyBuild::PANEL).tab("Presets").click("nav_library");
     let list = c.open(PANEL).story();
     assert!(list.contains("Click a name to preview"), "{list}");
     assert!(list.find("bedroom.json").unwrap() < list.find("Zen.json").unwrap());

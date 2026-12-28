@@ -69,50 +69,6 @@ impl Style {
             self.opacity = Self::default().opacity;
         }
     }
-
-    pub fn changed(mut self, words: &str) -> Result<Self, &'static str> {
-        const USAGE: &str = "Use :ghoststyle 60 cyan, 60 plain, on, off or reset.";
-        let input = words.to_ascii_lowercase();
-        let mut parts = input.split_whitespace();
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some("on"), None, None) => self.show(),
-            (Some("off"), None, None) => self.visible = false,
-            (Some("reset"), None, None) => {
-                return Ok(Self {
-                    limit: self.limit,
-                    ..Self::default()
-                });
-            }
-            (Some(number), outline, None) => {
-                self.opacity = number
-                    .parse::<u8>()
-                    .ok()
-                    .filter(|n| *n <= 100)
-                    .ok_or(USAGE)?;
-                self.visible = self.opacity != 0;
-                self.cyan = match outline {
-                    Some("cyan") => true,
-                    Some("plain") => false,
-                    None => self.cyan,
-                    _ => return Err(USAGE),
-                };
-            }
-            _ => return Err(USAGE),
-        }
-        Ok(self)
-    }
-
-    pub fn description(self) -> String {
-        if self.paint().is_none() {
-            return "Ghosts hidden. Use :ghoststyle on to show them.".into();
-        }
-        let outline = if self.cyan {
-            "cyan highlight"
-        } else {
-            "no highlight"
-        };
-        format!("Ghosts at {}% opacity with {outline}.", self.opacity)
-    }
 }
 
 /// Rustbbo replaces the whole ghost on change. Keep an unpainted definition
@@ -121,31 +77,51 @@ impl Style {
 pub struct Handles {
     ghosts: Vec<(GhostId, Ghost)>,
     applied: Style,
+    blocked: Vec<usize>,
 }
 
 impl Handles {
+    pub fn blocked(&self) -> &[usize] {
+        &self.blocked
+    }
+
+    fn paint(style: Style, blocked: bool) -> Paint {
+        match style.paint() {
+            None => Paint::new().hide(),
+            Some(paint) if blocked => paint
+                .tint(Color::rgb(255, 100, 100))
+                .outline(Color::rgb(243, 67, 62)),
+            Some(paint) => paint,
+        }
+    }
+
     pub fn visible(&self) -> bool {
         self.applied.paint().is_some()
     }
 
-    pub fn update(&mut self, ghosts: Vec<Ghost>, style: Style) {
-        let paint = style.paint().unwrap_or_else(|| Paint::new().hide());
+    pub fn update(&mut self, ghosts: Vec<Ghost>, style: Style, blocked: &[usize]) {
         while self.ghosts.len() > ghosts.len() {
             if let Some((id, _)) = self.ghosts.pop() {
                 id.remove();
             }
         }
         for (i, ghost) in ghosts.into_iter().enumerate() {
+            let red = blocked.binary_search(&i).is_ok();
             if let Some((id, previous)) = self.ghosts.get_mut(i) {
-                if *previous != ghost || self.applied != style {
-                    id.change(&ghost.clone().paint(paint));
+                if *previous != ghost
+                    || self.applied != style
+                    || self.blocked.binary_search(&i).is_ok() != red
+                {
+                    id.change(&ghost.clone().paint(Self::paint(style, red)));
                     *previous = ghost;
                 }
             } else {
-                let id = ghost.clone().paint(paint).show();
+                let id = ghost.clone().paint(Self::paint(style, red)).show();
                 self.ghosts.push((id, ghost));
             }
         }
+        self.blocked.clear();
+        self.blocked.extend_from_slice(blocked);
         self.applied = style;
     }
 
@@ -153,9 +129,12 @@ impl Handles {
         if self.applied == style {
             return;
         }
-        let paint = style.paint().unwrap_or_else(|| Paint::new().hide());
-        for (id, ghost) in &self.ghosts {
-            id.change(&ghost.clone().paint(paint));
+        for (i, (id, ghost)) in self.ghosts.iter().enumerate() {
+            id.change(
+                &ghost
+                    .clone()
+                    .paint(Self::paint(style, self.blocked.binary_search(&i).is_ok())),
+            );
         }
         self.applied = style;
     }

@@ -9,7 +9,7 @@ fn five_clicks(items: &[Furni]) -> Client<EasyBuild> {
         let t = f.tile.unwrap();
         preview(&mut c, f, (t.x + 7, t.y), f.height);
     }
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(PANEL).pick("Multi-select", "Area");
     assert!(c.click_tile((2, 2)).is_cancelled());
     assert!(c.click_tile((6, 7)).is_cancelled());
@@ -162,7 +162,7 @@ fn preview_300() {
         let t = f.tile.unwrap();
         preview(&mut c, f, (t.x + 25, t.y), 0.);
     }
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(PANEL).pick("Multi-select", "Area");
     c.click_tile((1, 1));
     c.click_tile((20, 15));
@@ -352,6 +352,52 @@ fn brush_client(f: &Furni, states: Vec<i32>) -> Client<EasyBuild> {
         .toggle("On click")
         .toggle("On drop");
     c
+}
+
+#[test]
+fn placing_values_can_be_prepared_before_enabling_the_switches() {
+    let f = lamp(43, 2, 2, 0.);
+    let mut c = room(std::slice::from_ref(&f));
+    c.when(|| Wired.can_edit(), true);
+    c.open(PANEL)
+        .tab("Build tools")
+        .click("nav_placing")
+        .number("State", 3)
+        .number("Z", 1.25)
+        .number("Rotation", 6);
+    for label in [
+        "Force state",
+        "Force altitude",
+        "Force rotation",
+        "On click",
+        "On drop",
+    ] {
+        assert!(!c.open(PANEL).is_on(label));
+    }
+    assert!(c.plugin().tool.state_override().unwrap().is_none());
+    assert!(!c.did(|| Wired.ask_variables()));
+    c.open(PANEL).toggle("On click");
+    assert!(!c.plugin().tool.captures(&Target::Furni(f.clone())));
+    c.open(PANEL)
+        .toggle("Force state")
+        .toggle("Force altitude")
+        .toggle("Force rotation");
+    assert_eq!(c.open(PANEL).value("State"), "3");
+    assert_eq!(c.open(PANEL).value("Z"), "1.25");
+    assert_eq!(c.open(PANEL).value("Rotation"), "6");
+    assert!(c.plugin().tool.captures(&Target::Furni(f)));
+}
+
+#[test]
+fn changing_an_inactive_value_preserves_the_pending_edit() {
+    let f = lamp(44, 2, 2, 0.);
+    let mut c = brush_client(&f, vec![0, 1, 2]);
+    pick(&mut c, &f);
+    c.open(PANEL).number("Z", 6.25).number("Rotation", 4);
+    c.wait(TICK);
+    assert!(c.did(|| f.set_wired_value("@state", 2)));
+    assert!(!c.did(|| f.set_wired_value("@altitude", 625)));
+    assert!(!c.open(PANEL).is_on("Force rotation"));
 }
 
 #[test]

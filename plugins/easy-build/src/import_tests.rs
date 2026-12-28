@@ -158,6 +158,23 @@ fn no_live_changes(c: &Client<EasyBuild>) {
 }
 
 #[test]
+fn g_preset_json_from_clipboard_opens_a_preview_without_placing() {
+    let preset = json!({
+        "furni": [{"id":1, "name":"lamp[0]", "className":"lamp", "rotation":0,
+            "location":{"x":0,"y":0,"z":0.0}}],
+        "wired":{"effects":[],"conditions":[],"triggers":[],"selectors":[],
+            "addons":[],"variables":[],"variables_map":{}},
+        "bindings":[]
+    });
+    let mut c = room(preset, &["lamp"]);
+    assert!(c.plugin().importing.is_none());
+    load(&mut c);
+    assert!(c.plugin().importing.is_some());
+    assert!(c.open(EasyBuild::PANEL).shows("Paste preview"));
+    no_live_changes(&c);
+}
+
+#[test]
 fn rate_setting_is_hidden_resettable_and_preserves_the_original_default() {
     let panel = EasyBuild::PANEL;
     let mut c = room(lamp(), &["lamp"]);
@@ -256,13 +273,18 @@ fn pinned_ghost_style_controls_refresh_labels_and_do_not_recreate_furniture() {
     assert!(changed(&c, 501, &g501, cyan(35)));
     c.open(EasyBuild::PANEL).slide("Opacity (%)", 0);
     assert!(!c.draws("2.5"));
-    c.command(":ghoststyle 65 plain");
+    c.open(EasyBuild::PANEL)
+        .toggle("Cyan highlight")
+        .slide("Opacity (%)", 65);
     assert!(changed(&c, 501, &g501, Paint::new().opacity(65)));
     assert!(c.draws("2.5"));
-    c.command(":ghoststyle reset");
+    c.open(EasyBuild::PANEL)
+        .toggle("Cyan highlight")
+        .slide("Opacity (%)", 78);
     assert!(changed(&c, 501, &g501, cyan(78)));
     c.wait(Duration::from_secs(2));
-    assert_eq!(changes(&c), 6);
+    // Both the highlight toggle and opacity slider repaint immediately.
+    assert_eq!(changes(&c), 8);
     assert_eq!(removals(&c), 0);
     assert!(!changed(&c, 502, &g501, cyan(78)));
     no_live_changes(&c);
@@ -428,8 +450,10 @@ fn ghost_limit_ui_legacy_settings_and_boundaries() {
             ..Default::default()
         },
         &supply::Cart::default(),
-        Some(0.),
-        false,
+        preview::Elevation {
+            floor: Some(0.),
+            ..Default::default()
+        },
         style::Style::default(),
     );
     assert_eq!(
@@ -441,7 +465,7 @@ fn ghost_limit_ui_legacy_settings_and_boundaries() {
     );
     drop(host);
     let mut c = room(json!({"furni":[]}), &[]);
-    c.command(":build");
+    c.command(":ezbuilder");
     c.open(EasyBuild::PANEL)
         .click("Settings")
         .slide("Ghost limit", 201)
@@ -471,7 +495,10 @@ fn ghost_limit_counts_stacked_items_and_accepts_more_than_200() {
             count <= 5000
         );
         c.wait(Duration::from_secs(2));
-        c.command(":ghoststyle 40 plain");
+        c.open(EasyBuild::PANEL)
+            .click("Settings")
+            .slide("Opacity (%)", 40)
+            .click("Done");
         let drawn = changes(&c);
         assert_eq!(drawn, expected, "rendered count for {count} items");
         assert!(c.draws("Start (3, 4)"));
@@ -526,26 +553,32 @@ fn typed_coordinates_preview_and_editing_clears_the_old_destination() {
 }
 
 #[test]
-fn command_accepts_filename_or_picker_and_can_move_an_open_preview() {
+fn library_and_clipboard_previews_can_move_and_expire() {
     let mut c = room(lamp(), &["lamp"]);
     c.when(|| Storage.names(), vec!["saved.json".to_owned()]);
     c.when(
         || Storage.read_bytes("saved.json"),
         Some(lamp().to_string().into_bytes()),
     );
-    c.command(":importpreset saved.json 3 4");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_library")
+        .click("saved.json");
+    c.wait(Duration::from_secs(3));
+    c.click_tile((3, 4));
     c.wait(Duration::from_secs(4));
     assert!(c.draws("Start (3, 4)"));
     given_lamp(&mut c, 802, (7, 2), Direction::North, 0, 0.0);
-    c.command(":importpreset (7, 2)");
+    c.open(EasyBuild::PANEL).click("Change location");
+    c.click_tile((7, 2));
     c.wait(Duration::from_secs(1));
     assert!(c.draws("Start (7, 2)"));
     c.forget();
     c.open(EasyBuild::PANEL).click("Back");
     assert!(c.did(|| GhostId(802).remove()));
     given_lamp(&mut c, 805, (2, 3), Direction::North, 0, 0.0);
-    c.command(":importpreset 2 3");
-    c.open(EasyBuild::PANEL).click("From clipboard");
+    load(&mut c);
+    c.click_tile((2, 3));
     c.wait(Duration::from_secs(3));
     assert!(c.draws("Start (2, 3)"));
     c.forget();
@@ -581,26 +614,17 @@ fn ghost_preview_clears_on_invalid_hover_refresh_and_room_exit() {
 }
 
 #[test]
-fn import_command_checks_numbers_and_preserves_filename_only_form() {
-    assert_eq!(
-        preview::command("saved.json").unwrap(),
-        ("saved.json", None)
-    );
-    for words in ["saved 0 3", "saved (0,3)", "saved 0, 3"] {
-        assert_eq!(
-            preview::command(words).unwrap(),
-            ("saved", Some((0, 3).into()))
-        );
-    }
-    for words in [
-        "saved -1 4",
-        "saved 1",
-        "saved 1 4 6",
-        "(2,4",
-        "7,3,2",
-        "999999 3",
+fn preview_coordinates_reject_invalid_tiles() {
+    assert_eq!(preview::tile("0", "3").unwrap(), (0, 3).into());
+    for (x, y) in [
+        ("-1", "4"),
+        ("1", ""),
+        ("1", "4 6"),
+        ("(2", "4"),
+        ("7", "3,2"),
+        ("999999", "3"),
     ] {
-        assert!(preview::command(words).is_err(), "{words}");
+        assert!(preview::tile(x, y).is_err());
     }
 }
 
@@ -641,8 +665,10 @@ fn copy_paste_defaults_and_folder_navigation() {
         story.find("Base.JSON").unwrap() < story.find("Zoo.json").unwrap(),
         "{story}"
     );
+    let (list, description) = story.split_once("Keep outside links").unwrap();
+    assert!(description.contains("*Applicable if you export and import in the same room."));
     for unwanted in ["bc-v1", "readme", "preset", "Import", "Export", "•"] {
-        assert!(!story.contains(unwanted), "{story}");
+        assert!(!list.contains(unwanted), "{story}");
     }
     c.open(EasyBuild::PANEL).click("Base.JSON");
     c.wait(Duration::from_secs(3));
@@ -699,15 +725,15 @@ fn settings_persist_on_restart() {
 }
 
 #[test]
-fn copy_and_paste_shortcuts_select_the_right_tab_without_a_job() {
+fn preset_navigation_opens_save_and_library_without_a_job() {
     let mut c = room(lamp(), &["lamp"]);
-    for (command, label) in [
-        (":paste", "Keep outside links"),
-        (":copy", "Save whole room"),
-        (":paste", "Your saves"),
+    for (button, label) in [
+        ("nav_library", "Keep outside links"),
+        ("nav_save", "Save whole room"),
+        ("nav_library", "Your saves"),
     ] {
-        c.command(command);
-        assert!(c.open(EasyBuild::PANEL).shows(label), "{command}");
+        c.open(EasyBuild::PANEL).tab("Presets").click(button);
+        assert!(c.open(EasyBuild::PANEL).shows(label), "{button}");
     }
 }
 
@@ -1051,14 +1077,14 @@ fn each_rejected_wired_save_requires_its_own_decision() {
         reject.write(("invalid_furni_source_count", 0_i32));
         c.happens(reject);
         c.wait(tick);
-        assert!(c.is_open(EasyBuild::PASTE_ISSUE));
-        let story = c.open(EasyBuild::PASTE_ISSUE).story();
+        assert!(c.is_open(EasyBuild::PANEL));
+        let story = c.open(EasyBuild::PANEL).story();
         assert!(
             story.contains("invalid_furni_source_count") && story.contains(&(8701 + i).to_string()),
             "{story}"
         );
         assert!(!story.contains("Always skip errors"));
-        c.open(EasyBuild::PASTE_ISSUE).click("Skip");
+        c.open(EasyBuild::PANEL).click("Skip");
         c.wait(tick);
     }
     c.happens(PacketIn::new(Incoming::WiredSaveSuccess, vec![]));
@@ -1106,8 +1132,8 @@ fn skipped_drop_does_not_bind_a_late_id_to_another_copy_or_a_wired_selection() {
     placed(&mut c, owned(-2, "lamp"), 8410, (3, 4));
     placed(&mut c, owned(-3, code), 8411, (4, 4));
     c.wait(tick);
-    assert!(c.is_open(EasyBuild::PASTE_ISSUE));
-    c.open(EasyBuild::PASTE_ISSUE).click("Skip");
+    assert!(c.is_open(EasyBuild::PANEL));
+    c.open(EasyBuild::PANEL).click("Skip");
     c.wait(tick);
     let story = c.open(EasyBuild::PANEL).story();
     assert!(
@@ -1159,18 +1185,17 @@ fn rejected_variable_save() -> Client<EasyBuild> {
 #[test]
 fn rejected_variable_save_never_configures_the_placed_effect() {
     let mut c = rejected_variable_save();
-    assert!(c.is_open(EasyBuild::PASTE_ISSUE));
-    let dialog = c.open(EasyBuild::PASTE_ISSUE).story();
+    assert!(c.is_open(EasyBuild::PANEL));
+    let dialog = c.open(EasyBuild::PANEL).story();
     assert!(
         dialog.contains("71330")
             && dialog.contains("Retry")
             && dialog.contains("invalid_furni_source_count")
     );
-    c.close(EasyBuild::PASTE_ISSUE);
     c.close(EasyBuild::PANEL);
     assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());
     c.wait(Duration::from_secs(180));
-    assert!(!c.is_open(EasyBuild::PASTE_ISSUE));
+    assert!(!c.is_open(EasyBuild::PANEL));
     assert_eq!(
         c.done()
             .iter()
@@ -1179,7 +1204,7 @@ fn rejected_variable_save_never_configures_the_placed_effect() {
         1
     );
     assert!(!c.done().iter().any(|s| s.contains("UpdateAction")));
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(EasyBuild::PANEL).click("Retry");
     assert!(c.plugin().timer.is_running());
     c.wait(Duration::from_secs(1));
@@ -1205,7 +1230,7 @@ fn rejected_variable_save_never_configures_the_placed_effect() {
 fn skipped_variable_cannot_retarget_an_effect_to_an_existing_same_name_variable() {
     let mut c = rejected_variable_save();
     let tick = Duration::from_secs(1);
-    c.open(EasyBuild::PASTE_ISSUE).click("Skip");
+    c.open(EasyBuild::PANEL).click("Skip");
     c.wait(tick);
     assert!(c.did(|| Outgoing::WiredGetAllVariablesDiffs.send(0i32)));
     let mut diff = PacketIn::new(Incoming::WiredAllVariablesDiffs, vec![]);
@@ -1221,7 +1246,7 @@ fn skipped_variable_cannot_retarget_an_effect_to_an_existing_same_name_variable(
     c.happens(diff);
     for _ in 0..2 {
         c.wait(tick);
-        c.open(EasyBuild::PASTE_ISSUE).click("Skip");
+        c.open(EasyBuild::PANEL).click("Skip");
     }
     c.wait(tick);
     let story = c.open(EasyBuild::PANEL).story();
@@ -1238,7 +1263,7 @@ fn unconfirmed_paste_releases_its_ghosts_and_clicks_when_switching_to_move() {
     c.when(|| Pointer.tile(), Some((3, 4).into()));
     given_lamp(&mut c, 905, (3, 4), Direction::North, 0, 0.);
     load(&mut c);
-    c.command(":build");
+    c.command(":ezbuilder");
     assert!(c.plugin().importing.is_some());
     c.open(EasyBuild::PANEL)
         .tab("Build tools")
@@ -1250,7 +1275,7 @@ fn unconfirmed_paste_releases_its_ghosts_and_clicks_when_switching_to_move() {
 }
 
 #[test]
-fn confirmed_paste_keeps_its_progress_window_when_move_is_requested() {
+fn menu_reopens_confirmed_paste_progress() {
     let mut c = room(lamp(), &["lamp"]);
     load(&mut c);
     c.click_tile((3, 4));
@@ -1258,12 +1283,17 @@ fn confirmed_paste_keeps_its_progress_window_when_move_is_requested() {
     c.open(EasyBuild::PANEL).click("Paste here");
     assert!(c.question().is_none());
     c.close(EasyBuild::PANEL);
-    c.command(":move");
+    c.command(":ezbuilder");
     assert!(!c.plugin().mover.capturing());
     assert!(c.is_open(EasyBuild::PANEL));
     assert!(c.plugin().importing.as_ref().unwrap().placing());
-    c.command(":build");
     assert!(c.open(EasyBuild::PANEL).shows("Pasting"));
+    c.command(":abort");
+    c.forget();
+    c.wait(Duration::from_secs(5));
+    assert!(c.plugin().importing.is_none());
+    assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());
+    no_live_changes(&c);
 }
 
 #[test]
@@ -1459,7 +1489,7 @@ fn selected_lamp() -> (Client<EasyBuild>, Furni) {
         .click("Settings")
         .pick("Stacking", "Automatic")
         .click("Done");
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(p).pick("Multi-select", "Items");
     c.happens(Click::new(
         Target::Furni(f.clone()),
@@ -1467,6 +1497,302 @@ fn selected_lamp() -> (Client<EasyBuild>, Furni) {
         Held::default(),
     ));
     (c, f)
+}
+
+// The SDK's press() only delivers key-down. Finish a tap with the
+// same key-up event that the desktop client sends.
+fn tap(c: &mut Client<EasyBuild>, key: Key) {
+    c.press(key);
+    c.happens(plugins::events::KeyRelease { key });
+}
+
+#[test]
+fn holding_arrows_and_height_only_repeats_until_release_or_cancel() {
+    let (mut c, _) = selected_lamp();
+    let p = EasyBuild::PANEL;
+    c.open(p).click("Duplicate");
+    c.wait(Duration::from_secs(5));
+    c.click_tile((3, 4));
+    c.wait(Duration::from_secs(1));
+    c.press(Key::Right);
+    c.wait(Duration::from_millis(250));
+    assert_eq!(c.open(p).value("X"), "4");
+    c.wait(Duration::from_millis(370));
+    let x = c.open(p).value("X");
+    assert!(x.parse::<i32>().unwrap() >= 6, "{x}");
+    c.happens(plugins::events::KeyRelease { key: Key::Right });
+    c.wait(Duration::from_secs(1));
+    assert_eq!(c.open(p).value("X"), x);
+    c.press(Key::PageUp);
+    c.wait(Duration::from_millis(600));
+    let z = c.open(p).value("Z offset");
+    assert!(z.parse::<f32>().unwrap() > 0.01);
+    c.happens(plugins::events::KeyRelease { key: Key::F6 });
+    c.wait(Duration::from_secs(1));
+    assert_eq!(c.open(p).value("Z offset"), z);
+    c.press(Key::Down);
+    c.press(Key::Escape);
+    c.wait(Duration::from_secs(1));
+    assert!(c.plugin().held_nudge.is_none());
+    assert!(!c.plugin().can_nudge(false));
+    no_live_changes(&c);
+}
+
+#[test]
+fn arrows_cross_floor_gaps_without_confirming_an_invalid_or_stale_position() {
+    let mut c = room(lamp(), &["lamp"]);
+    c.when(|| Room.floor_height((4, 4)), None);
+    given_lamp(&mut c, 905, (5, 4), Direction::North, 0, 0.);
+    load(&mut c);
+    c.click_tile((3, 4));
+    c.wait(Duration::from_secs(1));
+    tap(&mut c, Key::Right);
+    c.wait(Duration::from_secs(1));
+    let invalid = c.open(EasyBuild::PANEL).story();
+    assert!(
+        invalid.contains("No floor at (4, 4)") && !invalid.contains("Paste here"),
+        "{invalid}"
+    );
+    assert!(c.did(|| GhostId(1000).remove()));
+    tap(&mut c, Key::Right);
+    c.wait(Duration::from_secs(1));
+    let valid = c.open(EasyBuild::PANEL).story();
+    assert!(
+        valid.contains("Starting tile (5, 4)") && valid.contains("Paste here"),
+        "{valid}"
+    );
+    c.command(":abort");
+    assert!(!c.plugin().can_nudge(false));
+    no_live_changes(&c);
+}
+
+#[test]
+fn paste_keys_pin_hover_and_recheck_the_floor_without_moving_room_items() {
+    let mut c = room(lamp(), &["lamp"]);
+    let p = EasyBuild::PANEL;
+    c.when(|| Pointer.tile(), Some((3, 4).into()));
+    c.when(|| Room.floor_height((4, 3)), Some(2.));
+    c.when(|| Room.height((4, 3)), Some(2.));
+    load(&mut c);
+    assert!(c.plugin().can_nudge(false) && !c.plugin().can_nudge(true));
+    tap(&mut c, Key::Right);
+    tap(&mut c, Key::Up);
+    c.wait(Duration::from_secs(1));
+    assert!(c.open(p).shows("Starting tile (4, 3)"));
+    let ghost = Ghost::new("lamp", (4, 3))
+        .direction(Direction::North)
+        .height(2.);
+    assert!(changed(&c, 1000, &ghost, cyan(78)));
+    c.open(p).click("Settings");
+    assert!(!c.plugin().can_nudge(false));
+    tap(&mut c, Key::Down);
+    c.press(Key::Escape);
+    assert!(c.open(p).shows("Starting tile (4, 3)"));
+    no_live_changes(&c);
+    c.open(p).click("Paste here");
+    assert!(!c.plugin().can_nudge(false));
+    c.wait(Duration::from_secs(1));
+    assert!(
+        c.did(|| Inventory.place_at(-1, (4, 3))),
+        "{}",
+        c.open(p).story()
+    );
+}
+
+#[test]
+fn one_page_up_uses_a_helper_and_sends_one_centimetre_before_the_drop() {
+    let mut c = room(lamp(), &["lamp", "tile_stackmagic"]);
+    let p = EasyBuild::PANEL;
+    let tick = Duration::from_secs(1);
+    c.when(|| Room.tiles(), vec![(1, 1).into()]);
+    c.open(p)
+        .click("Settings")
+        .pick("Stacking", "Automatic")
+        .click("Done");
+    load(&mut c);
+    c.click_tile((3, 4));
+    c.wait(tick);
+    assert!(c.open(p).shows("No stack tile needed"));
+    tap(&mut c, Key::PageUp);
+    c.wait(tick);
+    assert_eq!(c.open(p).value("Z offset"), "0.01");
+    let raised = Ghost::new("lamp", (3, 4))
+        .direction(Direction::North)
+        .height(0.01);
+    assert!(changed(&c, 1000, &raised, cyan(78)));
+    assert!(!c.open(p).shows("No stack tile needed"));
+    tap(&mut c, Key::PageDown);
+    assert!(c.open(p).shows("No stack tile needed"));
+    tap(&mut c, Key::PageUp);
+    no_live_changes(&c);
+    c.open(p).click("Paste here");
+    c.wait(tick);
+    assert!(
+        c.did(|| Inventory.place_at(-2, (1, 1))),
+        "{}",
+        c.open(p).story()
+    );
+    placed(&mut c, owned(-2, "tile_stackmagic"), 81, (1, 1));
+    c.wait(tick);
+    let mut tile = Furniture.with_id(81.into()).unwrap();
+    tile.tile = Some((3, 4).into());
+    c.when(|| Furniture.with_id(81.into()), Some(tile.clone()));
+    c.wait(tick);
+    assert!(
+        c.did(|| Outgoing::SetCustomStackingHeight.send((81i32, 1i32))),
+        "{}",
+        c.open(p).story()
+    );
+    assert!(!c.did(|| Inventory.place_at(-1, (3, 4))));
+    tile.height = 0.01;
+    c.when(|| Furniture.with_id(81.into()), Some(tile));
+    c.wait(tick);
+    assert!(c.did(|| Inventory.place_at(-1, (3, 4))));
+}
+
+#[test]
+fn duplicate_water_and_lamp_share_xy_but_only_the_lamp_gets_the_z_offset() {
+    let (mut c, lamp) = selected_lamp();
+    let water = Furni {
+        id: 45.into(),
+        owner_id: 42,
+        tile: Some((8, 8).into()),
+        class: owned(-2, "bw_water_1").class,
+        ..Default::default()
+    };
+    c.has_furni("bw_water_1");
+    c.when(
+        || Inventory.furni(),
+        vec![owned(-1, "lamp"), owned(-2, "bw_water_1")],
+    );
+    c.when(|| Furniture.all(), vec![lamp.clone(), water.clone()]);
+    c.when(|| Furniture.with_id(water.id), Some(water.clone()));
+    c.when(|| Furniture.color(water.id), None);
+    c.happens(Click::new(
+        Target::Furni(water.clone()),
+        water.tile,
+        Held::default(),
+    ));
+    let p = EasyBuild::PANEL;
+    c.open(p).click("Duplicate");
+    c.wait(Duration::from_secs(5));
+    let patch = Ghost::new("bw_water_1", (4, 4))
+        .direction(Direction::North)
+        .height(0.);
+    c.when(|| patch.clone().paint(cyan(78)).show(), GhostId(771));
+    c.click_tile((3, 4));
+    c.wait(Duration::from_secs(1));
+    assert!(c.plugin().can_nudge(true), "{}", c.open(p).story());
+    c.forget();
+    tap(&mut c, Key::PageUp);
+    c.wait(Duration::from_secs(1));
+    let raised = Ghost::new("lamp", (3, 4))
+        .direction(Direction::North)
+        .height(0.01);
+    assert!(changed(&c, 1000, &raised, cyan(78)));
+    assert_eq!(changes(&c), 1);
+    tap(&mut c, Key::Right);
+    c.wait(Duration::from_secs(1));
+    let moved_patch = Ghost::new("bw_water_1", (5, 4))
+        .direction(Direction::North)
+        .height(0.);
+    assert!(changed(&c, 771, &moved_patch, cyan(78)));
+    assert!(c.plugin().latest.is_empty());
+    no_live_changes(&c);
+}
+
+#[test]
+fn duplicate_uses_the_same_axes_keys_and_offset_after_rotation() {
+    let (mut c, original) = selected_lamp();
+    let p = EasyBuild::PANEL;
+    let tick = Duration::from_secs(1);
+    c.when(
+        || Furniture.shape("lamp"),
+        Some(FurniShape {
+            height: 1.,
+            directions: Direction::ALL.to_vec(),
+        }),
+    );
+    c.open(p).click("Duplicate");
+    c.wait(Duration::from_secs(5));
+    c.click_tile((3, 4));
+    c.wait(tick);
+    assert!(c.plugin().can_nudge(true));
+    let image = |c: &mut Client<EasyBuild>, name: &str| {
+        c.drawn()
+            .into_iter()
+            .any(|mark| matches!(mark.drawing, Drawing::Image(img) if img.file()==name))
+    };
+    for file in ["key-x.png", "key-y.png", "key-z.png"] {
+        assert!(image(&mut c, file), "{file}");
+    }
+    // Click a handle, follow just that axis and click again to pin.
+    c.click_tile((5, 4));
+    assert!(image(&mut c, "key-x-down.png"));
+    assert!(!c.open(p).shows("Paste here"));
+    c.when(|| Pointer.tile(), Some((7, 6).into()));
+    c.wait(tick);
+    assert!(c.open(p).shows("Starting tile (5, 4)"));
+    c.click_tile((7, 6));
+    c.click_tile((5, 6));
+    c.click_tile((4, 7));
+    c.wait(tick);
+    assert!(c.open(p).shows("Starting tile (5, 5)"));
+    c.click_tile((3, 3));
+    c.click_tile((2, 2));
+    assert_eq!(c.open(p).value("Z offset"), "1.00");
+    tap(&mut c, Key::Left);
+    tap(&mut c, Key::Down);
+    tap(&mut c, Key::PageDown);
+    c.wait(tick);
+    given_lamp(&mut c, 902, (4, 6), Direction::East, 0, 0.99);
+    c.open(p).click("Turn right");
+    c.wait(tick);
+    assert!(c.open(p).shows("Starting tile (4, 6)"));
+    assert_eq!(c.open(p).value("Z offset"), "0.99");
+    assert!(c.open(p).shows("Paste here"));
+    no_live_changes(&c);
+    c.press(Key::Escape);
+    assert!(c.did(|| GhostId(902).remove()));
+    assert!(!c.plugin().can_nudge(false));
+    assert!(c.plugin().latest.is_empty() && !c.did(|| Furniture.pick_up(original.id)));
+}
+
+#[test]
+fn typed_paste_lift_preserves_relative_heights_and_never_changes_the_saved_copy() {
+    let mut c = room(
+        json!({"furni":[
+            {"id":1,"className":"lamp","location":{"x":0,"y":0,"z":1}},
+            {"id":2,"className":"lamp","location":{"x":0,"y":0,"z":2.5}}
+        ]}),
+        &["lamp", "lamp"],
+    );
+    let p = EasyBuild::PANEL;
+    c.open(p)
+        .click("Settings")
+        .pick("Stacking", "Automatic")
+        .click("Done");
+    load(&mut c);
+    c.click_tile((3, 4));
+    c.wait(Duration::from_secs(1));
+    c.open(p).write("Z offset", "-0,25");
+    c.wait(Duration::from_secs(1));
+    for (id, z) in [(1000, 0.75), (1001, 2.25)] {
+        let ghost = Ghost::new("lamp", (3, 4))
+            .direction(Direction::North)
+            .height(z);
+        assert!(changed(&c, id, &ghost, cyan(78)));
+    }
+    for invalid in ["-", "0.001", "-1.01", "78", "81"] {
+        c.open(p).write("Z offset", invalid);
+        assert!(!c.open(p).shows("Paste here"), "{invalid}");
+    }
+    c.open(p).write("Z offset", "-1");
+    assert!(c.open(p).shows("Paste here"));
+    c.open(p).click("Back");
+    load(&mut c);
+    assert_eq!(c.open(p).value("Z offset"), "0.00");
+    no_live_changes(&c);
 }
 
 #[test]
@@ -1674,7 +2000,7 @@ fn replacing_on(
         .click("Settings")
         .pick("Stacking", "Automatic")
         .click("Done");
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(p).pick("Multi-select", "Items");
     c.happens(Click::new(
         Target::Furni(old.clone()),
@@ -2002,7 +2328,7 @@ fn array_uses_the_same_preview_without_writing_to_the_room() {
         .click("Settings")
         .pick("Stacking", "Automatic")
         .click("Done");
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(p).pick("Multi-select", "Items");
     c.happens(Click::new(
         Target::Furni(f.clone()),

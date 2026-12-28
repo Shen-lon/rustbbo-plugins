@@ -183,20 +183,19 @@ impl Tool {
                 .toggle("Force state", &mut self.force_state)
                 .tip("Apply this state to clicked or newly placed furniture")
                 .changed();
-            let enabled = self.force_state || self.paste;
-            ui.enabled(enabled, |ui| {
-                ui.grid(2, |ui| {
-                    let mut state = self.state.unwrap_or_default();
-                    edited |= ui
-                        .number("", &mut state, 0..=i32::MAX)
-                        .step(1.)
-                        .tip("State")
-                        .changed();
-                    if enabled {
-                        self.state = Some(state);
-                    }
-                    self.sample_button(ui, Sample::State, "Copy state");
-                });
+            // A draft value must not arm a tool or interrupt other queued edits.
+            ui.grid(2, |ui| {
+                let mut state = self.state.unwrap_or_default();
+                let changed = ui
+                    .number("", &mut state, 0..=i32::MAX)
+                    .step(1.)
+                    .tip("State")
+                    .changed();
+                if changed || self.force_state || self.paste {
+                    self.state = Some(state);
+                }
+                edited |= changed && self.force_state;
+                self.sample_button(ui, Sample::State, "Copy state");
             });
         });
         ui.row(|ui| {
@@ -204,20 +203,19 @@ impl Tool {
                 .toggle("Force altitude", &mut self.force_height)
                 .tip("Adjust Z in steps of 0.01")
                 .changed();
-            ui.enabled(self.force_height, |ui| {
-                ui.grid(2, |ui| {
-                    let mut z = f64::from(self.height_cm.unwrap_or_default()) / 100.;
-                    edited |= ui
-                        .number("", &mut z, 0.0..=80.0)
-                        .decimals(2)
-                        .step(0.01)
-                        .tip("Z")
-                        .changed();
-                    if self.force_height {
-                        self.height_cm = Some((z * 100.).round() as i32);
-                    }
-                    self.sample_button(ui, Sample::Height, "Copy height");
-                });
+            ui.grid(2, |ui| {
+                let mut z = f64::from(self.height_cm.unwrap_or_default()) / 100.;
+                let changed = ui
+                    .number("", &mut z, 0.0..=80.0)
+                    .decimals(2)
+                    .step(0.01)
+                    .tip("Z")
+                    .changed();
+                if changed || self.force_height {
+                    self.height_cm = Some((z * 100.).round() as i32);
+                }
+                edited |= changed && self.force_height;
+                self.sample_button(ui, Sample::Height, "Copy height");
             });
         });
         ui.row(|ui| {
@@ -228,15 +226,14 @@ impl Tool {
                     SIDES[self.rotation as usize]
                 ))
                 .changed();
-            ui.enabled(self.force_rotation, |ui| {
-                ui.grid(2, |ui| {
-                    edited |= ui
-                        .number("", &mut self.rotation, 0..=7)
-                        .step(1.)
-                        .tip("Rotation")
-                        .changed();
-                    self.sample_button(ui, Sample::Facing, "Copy rotation");
-                });
+            ui.grid(2, |ui| {
+                let changed = ui
+                    .number("", &mut self.rotation, 0..=7)
+                    .step(1.)
+                    .tip("Rotation")
+                    .changed();
+                edited |= changed && self.force_rotation;
+                self.sample_button(ui, Sample::Facing, "Copy rotation");
             });
         });
         ui.row(|ui| {

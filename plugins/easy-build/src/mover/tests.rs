@@ -101,7 +101,7 @@ fn focused_preview_ui_rejects_missing_items_and_uses_full_floor_for_rollers() {
 fn move_tab_opens_multi_select_and_keeps_each_pick_until_preview() {
     let items = [lamp(1, 3, 4, 0.), lamp(2, 3, 5, 0.)];
     let mut c = room(&items);
-    c.command(":build");
+    c.command(":ezbuilder");
     c.open(EasyBuild::PANEL)
         .tab("Build tools")
         .click("nav_move");
@@ -120,7 +120,7 @@ fn move_tab_opens_multi_select_and_keeps_each_pick_until_preview() {
     }
     assert_eq!(c.plugin().mover.selected.len(), 2);
     assert_eq!(c.plugin().mover.mode, Mode::Items);
-    c.command(":build");
+    c.command(":ezbuilder");
     c.open(EasyBuild::PANEL)
         .tab("Build tools")
         .click("nav_move");
@@ -137,7 +137,10 @@ fn quick_item_moves_only_after_the_button_and_standard_move_still_confirms() {
         c.happens(map());
         preview(&mut c, &f, (4, 4), 0.);
         if quick {
-            c.command(":quickmove");
+            c.open(EasyBuild::PANEL)
+                .tab("Build tools")
+                .click("nav_move")
+                .click("Quick move");
             c.open(EasyBuild::PANEL).story();
         } else {
             start(&mut c);
@@ -170,7 +173,10 @@ fn quick_area_confirms_groups_and_pins_after_both_corners() {
     c.happens(map());
     preview(&mut c, &items[0], (4, 4), 0.);
     preview(&mut c, &items[1], (4, 5), 0.);
-    c.command(":quickmove");
+    c.open(EasyBuild::PANEL)
+        .tab("Build tools")
+        .click("nav_move")
+        .click("Quick move");
     c.open(EasyBuild::PANEL).click("Area");
     c.open(EasyBuild::PANEL).story();
     c.click_tile((3, 4));
@@ -251,7 +257,9 @@ fn pick(c: &mut Client<EasyBuild>, f: &Furni) {
     );
 }
 fn start(c: &mut Client<EasyBuild>) {
-    c.command(":move");
+    c.open(EasyBuild::PANEL)
+        .tab("Build tools")
+        .click("nav_move");
     assert!(c.open(EasyBuild::PANEL).shows("Multi-select"));
     c.open(EasyBuild::PANEL).pick("Multi-select", "Items");
 }
@@ -522,7 +530,7 @@ fn changing_z_and_flatten_updates_the_same_ghost_and_switching_to_copy_cleans_it
     assert_eq!(m.helper.as_ref().unwrap().id, items[2].id);
     assert!(m.plan.moves.iter().all(|s| s.height == 2.5));
     assert_eq!(m.ghosts[&items[1].id].0, GhostId(102));
-    c.command(":copy");
+    c.open(EasyBuild::PANEL).tab("Presets").click("nav_save");
     assert!(c.is_open(EasyBuild::PANEL));
     assert_eq!(c.plugin().mover.selected.len(), 2);
     assert!(c.plugin().mover.ghosts.is_empty());
@@ -708,7 +716,7 @@ fn copy_and_move_edit_the_same_mixed_selection_without_copying_neighbours() {
     }
     let mut c = room(&items);
     c.when(|| Wired.can_edit(), true);
-    c.command(":build");
+    c.command(":ezbuilder");
     c.open(panel).pick("Multi-select", "Items");
     pick(&mut c, &items[0]);
     c.open(panel).pick("Multi-select", "Stack");
@@ -724,7 +732,7 @@ fn copy_and_move_edit_the_same_mixed_selection_without_copying_neighbours() {
     c.open(panel).tab("Presets").click("nav_save");
     assert_eq!(c.plugin().mover.selected.len(), 3);
     c.open(panel).click("Save selection");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(3));
     let json: serde_json::Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     let codes: Vec<_> = json["furni"]
@@ -773,12 +781,14 @@ fn copy_and_move_reapply_their_own_filter_without_losing_picks() {
         .tab("Presets")
         .click("nav_save")
         .click("Save selection");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(3));
     let json: serde_json::Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert_eq!(json["furni"].as_array().unwrap().len(), 1);
     assert_eq!(json["furni"][0]["className"], "lamp");
-    c.command(":move");
+    c.open(EasyBuild::PANEL)
+        .tab("Build tools")
+        .click("nav_move");
     assert_eq!(c.plugin().mover.selected.len(), 2);
     c.happens(RoomLeft { id: 1 });
     assert!(c.plugin().mover.candidates.is_empty());
@@ -804,7 +814,7 @@ fn switching_from_a_pinned_move_copies_original_positions_and_never_moves_items(
     assert!(c.plugin().mover.ghosts.is_empty());
     assert_eq!(c.plugin().mover.selected[&f.id].tile, f.tile);
     c.open(panel).click("Save selection");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(3));
     let json: serde_json::Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert_eq!(json["furni"][1]["location"]["x"], 2);
@@ -838,7 +848,7 @@ fn oversized_copy_stays_intact_when_move_cannot_preview_it() {
 fn tabs_clear_inactive_room_pickers_and_keep_naming_separate() {
     let mut c = room(&[]);
     c.when(|| Wired.can_edit(), true);
-    c.command(":build");
+    c.command(":ezbuilder");
     let panel = EasyBuild::PANEL;
     assert!(c.is_open(panel));
     c.open(panel)
@@ -854,7 +864,7 @@ fn tabs_clear_inactive_room_pickers_and_keep_naming_separate() {
     assert!(c.open(panel).shows("Your saves"));
     c.open(panel).tab("Presets").click("nav_save");
     assert!(!c.open(panel).shows("Preset name"));
-    assert!(!c.is_open(EasyBuild::PRESET_NAME));
+    assert!(c.plugin().save_request.is_none());
     assert!(c.open(panel).shows("Multi-select"));
 }
 
@@ -894,12 +904,13 @@ fn reopening_build_does_not_cancel_a_move_preview_but_switching_tools_does() {
         .click("Adjust position")
         .click("Show sliders")
         .slide("X", 1);
-    c.command(":build");
+    c.close(EasyBuild::PANEL);
+    c.command(":ezbuilder");
     c.wait(Duration::from_secs(3));
     assert!(c.is_open(EasyBuild::PANEL));
     assert_eq!(c.plugin().mover.ghosts.len(), 1);
     assert!(!c.did(|| GhostId(107).remove()));
-    c.command(":paste");
+    c.open(EasyBuild::PANEL).tab("Presets").click("nav_library");
     assert!(c.did(|| GhostId(107).remove()));
     assert!(c.open(EasyBuild::PANEL).shows("Your saves"));
     assert!(!c.did(|| f.move_to((4, 4))));
@@ -919,17 +930,16 @@ fn confirmed_move_keeps_the_mover_in_charge_until_completion() {
         .slide("X", 1)
         .click("Move here");
     c.say_yes();
-    c.command(":build");
+    c.command(":ezbuilder");
     assert!(c.open(EasyBuild::PANEL).shows("Moving furniture"));
     c.close(EasyBuild::PANEL);
-    c.command(":paste");
-    c.command(":copy");
+    c.command(":ezbuilder");
     assert!(c.is_open(EasyBuild::PANEL));
     assert!(c.plugin().mover.running());
     c.wait(TICK);
     c.when(|| Furniture.with_id(f.id), Some(lamp(7, 4, 4, 0.)));
     c.wait(TICK);
-    c.command(":copy");
+    c.open(EasyBuild::PANEL).tab("Presets").click("nav_save");
     assert!(c.open(EasyBuild::PANEL).shows("Save whole room"));
 }
 
@@ -937,12 +947,16 @@ fn confirmed_move_keeps_the_mover_in_charge_until_completion() {
 fn switching_tools_during_copy_reopens_progress() {
     let mut c = room(&[lamp(7, 3, 4, 0.)]);
     c.when(|| Wired.can_edit(), true);
-    c.command(":copyall");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
-    c.command(":move");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(EasyBuild::PANEL).click("Save");
+    c.close(EasyBuild::PANEL);
+    c.command(":ezbuilder");
     assert!(c.is_open(EasyBuild::PANEL));
     assert!(c.plugin().snapshot.is_some());
-    c.command(":build");
+    c.command(":ezbuilder");
     assert!(c.open(EasyBuild::PANEL).shows("Cancel copy"));
 }
 
@@ -1132,6 +1146,72 @@ fn z_adjustments_follow_ghost_height_instead_of_the_live_stack() {
     c.click_tile((2, 2));
     assert_eq!(c.plugin().mover.offset.cm, 325);
     assert_eq!(key(&mut c, "key-z.png").2, -72);
+}
+
+#[test]
+fn move_held_arrow_repeats_until_key_up_and_stops_in_settings() {
+    let f = lamp(4, 5, 6, 1.);
+    let mut c = room(&[f.clone(), helper()]);
+    for x in 5..=10 {
+        preview(&mut c, &f, (x, 6), 1.);
+    }
+    start(&mut c);
+    pick(&mut c, &f);
+    c.open(EasyBuild::PANEL).click("Adjust position");
+    c.press(Key::Right);
+    c.wait(Duration::from_millis(650));
+    let moved = c.plugin().mover.offset.x;
+    assert!(moved >= 3);
+    c.happens(plugins::events::KeyRelease { key: Key::Right });
+    c.wait(Duration::from_millis(400));
+    assert_eq!(c.plugin().mover.offset.x, moved);
+    c.press(Key::Left);
+    c.open(EasyBuild::PANEL).click("Settings");
+    c.wait(Duration::from_millis(700));
+    assert_eq!(c.plugin().mover.offset.x, moved - 1);
+    assert!(c.plugin().held_nudge.is_none());
+}
+
+#[test]
+fn move_bindings_are_conditional_and_raw_arrows_never_nudge() {
+    let f = lamp(4, 5, 6, 1.);
+    let mut c = room(&[f.clone(), helper()]);
+    assert!(!c.plugin().can_nudge(false));
+    c.press(Key::Left);
+    assert!(c.plugin().timer.is_stopped());
+    start(&mut c);
+    pick(&mut c, &f);
+    c.open(EasyBuild::PANEL).click("Adjust position");
+    assert!(c.plugin().can_nudge(false) && c.plugin().can_nudge(true));
+    // Rustbbo can still send raw events after a user rebinds a shortcut.
+    for key in [
+        Key::Left,
+        Key::Right,
+        Key::Up,
+        Key::Down,
+        Key::PageUp,
+        Key::PageDown,
+    ] {
+        assert!(
+            !c.happens(KeyPress::new(key, Held::default()))
+                .is_cancelled()
+        );
+        let offset = c.plugin().mover.offset;
+        assert_eq!((offset.x, offset.y, offset.cm), (0, 0, 0));
+    }
+    c.open(EasyBuild::PANEL).toggle("Use stacker");
+    assert!(c.plugin().can_nudge(false) && !c.plugin().can_nudge(true));
+    c.press(Key::PageUp);
+    assert_eq!(c.plugin().mover.offset.cm, 0);
+    c.open(EasyBuild::PANEL).click("Settings");
+    assert!(!c.plugin().can_nudge(false));
+    c.press(Key::Right);
+    assert_eq!(c.plugin().mover.offset.x, 0);
+    c.press(Key::Escape);
+    c.press(Key::Right);
+    assert_eq!(c.plugin().mover.offset.x, 1);
+    c.command(":abort");
+    assert!(!c.plugin().can_nudge(false));
 }
 
 #[test]
@@ -2566,9 +2646,9 @@ fn lab_ui_replacement_picker_prepares_two_ghosts_at_source_height() {
 }
 
 #[test]
-fn commands_resume_parked_highlights_and_let_them_expire_without_polling() {
+fn menu_resumes_parked_highlights_and_let_them_expire_without_polling() {
     let f = lamp(1, 3, 4, 0.);
-    for command in [":easy", ":move", ":copy"] {
+    for (section, button) in [("Build tools", "nav_move"), ("Presets", "nav_save")] {
         let mut c = room(std::slice::from_ref(&f));
         start(&mut c);
         pick(&mut c, &f);
@@ -2576,7 +2656,8 @@ fn commands_resume_parked_highlights_and_let_them_expire_without_polling() {
         c.close(EasyBuild::PANEL);
         c.wait(Duration::from_secs(3));
         assert!(c.plugin().expiry.is_stopped());
-        c.command(command);
+        c.command(":ezbuilder");
+        c.open(EasyBuild::PANEL).tab(section).click(button);
         assert!(c.plugin().timer.is_stopped());
         assert!(c.plugin().expiry.is_running());
         assert_eq!(c.plugin().mover.paints.get(&f.id), Some(&SELECTED));

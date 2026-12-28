@@ -84,6 +84,10 @@ impl EasyBuild {
                 if !self.layout_running() && !self.mover.running() && ui.link("Settings").clicked()
                 {
                     self.mover.dismiss_pickup();
+                    self.held_nudge = None;
+                    if let Some(job) = &mut self.importing {
+                        job.release_handle();
+                    }
                     self.tool.disarm();
                     self.changing_settings = true;
                     self.advanced = false;
@@ -101,7 +105,6 @@ impl EasyBuild {
         );
         self.mover.view(ui, &mut self.class_filter, &self.positions);
         if let Some(layout) = self.mover.take_array() {
-            self.library.requested = None;
             match self.start_layout(("Array".into(), layout), LayoutSource::Generated) {
                 Ok(()) => self.next_tab = Some("Paste"),
                 Err(why) => self.notice(why),

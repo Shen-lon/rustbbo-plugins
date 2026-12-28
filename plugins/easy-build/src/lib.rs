@@ -112,6 +112,7 @@ struct EasyBuild {
     #[skip]
     tool: building::Tool,
     #[skip]
+    held_nudge: Option<shortcuts::HeldNudge>,
     #[skip]
     next_tab: Option<&'static str>,
     #[skip]
@@ -143,6 +144,8 @@ struct EasyBuild {
     #[skip]
     copy_door: Option<floorplan::Entrance>,
     #[skip]
+    wired_read: Option<bool>,
+    #[skip]
     snapshot: Option<(i32, Snapshot)>,
     #[skip]
     job: Option<Export>,
@@ -158,6 +161,7 @@ struct EasyBuild {
 
 impl EasyBuild {
     fn handle_click(&mut self, click: &mut Click) {
+        self.held_nudge = None;
         if self.tool_active() && self.tool.click(&click.target) {
             click.cancel();
             return;
@@ -177,7 +181,11 @@ impl EasyBuild {
             }
             return;
         }
-        if self.changing_settings || self.snapshot.is_some() || self.job.is_some() {
+        if self.changing_settings
+            || self.save_request.is_some()
+            || self.snapshot.is_some()
+            || self.job.is_some()
+        {
             return;
         }
         if self
@@ -197,9 +205,12 @@ impl EasyBuild {
         }
     }
 
-    fn handle_key(&mut self, press: &mut KeyPress) {
-        if press.key == Key::Escape
-            && self.active_tab == Some("Replace")
+    fn handle_escape(&mut self, press: &mut KeyPress) {
+        if self.save_request.take().is_some() {
+            press.cancel();
+            return;
+        }
+        if self.active_tab == Some("Replace")
             && !self.changing_settings
             && self.replacement_preview()
         {
@@ -207,48 +218,41 @@ impl EasyBuild {
             press.cancel();
             return;
         }
-        if press.key == Key::Escape
-            && self.active_tab == Some("Replace")
-            && self.mover.stop_replace_pick()
-        {
+        if self.active_tab == Some("Replace") && self.mover.stop_replace_pick() {
             press.cancel();
             return;
         }
-        if press.key == Key::Escape && self.tool.escape() {
+        if self.tool.escape() {
             press.cancel();
             return;
         }
-        if press.key == Key::Escape && self.settings_picker.pick.take().is_some() {
+        if self.settings_picker.pick.take().is_some() {
             press.cancel();
             return;
         }
         if self.changing_settings {
-            if press.key == Key::Escape {
-                self.close_settings();
-                press.cancel();
-            }
-            return;
-        }
-        if press.held.is_none() && self.mover.nudge(press.key) {
+            self.close_settings();
             press.cancel();
             return;
         }
-        if press.key == Key::Escape
-            && (self.mover.escape() || self.importing.as_mut().is_some_and(|job| job.escape()))
-        {
+        if self.mover.escape() || self.importing.as_mut().is_some_and(|job| job.escape()) {
             press.cancel();
         }
     }
 
     fn halt(&mut self) {
-        self.cancel_dialogs();
+        self.held_nudge = None;
+        self.cancel_save_request();
+        self.library.invalidate();
+        self.status.clear();
+        self.next_tab = None;
+        self.advanced = false;
         self.duplicating = false;
         self.tool.disarm();
         let placing =
             self.mover.running() || self.importing.as_ref().is_some_and(|job| job.placing());
         self.changing_settings = false;
         self.settings_picker = Default::default();
-        self.library.requested = None;
         self.job = None;
         self.snapshot = None;
         self.copy_door = None;
@@ -271,27 +275,11 @@ impl EasyBuild {
             && self.mover.has_tray()
     }
 
-    fn open_mover(&mut self, quick: bool) {
-        if self.layout_running() {
-            Chat.notice("Finish the current copy or paste first.");
-            Self::PANEL.open();
-            return;
-        }
-        self.clear_paste_preview();
-        self.library.requested = None;
-        self.next_tab = Some("Move");
-        self.select_tab("Move");
-        self.mover.set_style(self.ghost_style);
-        self.mover
-            .switch_tool(mover::Tool::Move, &self.class_filter);
-        self.mover.open(quick);
-        Self::PANEL.open();
-    }
-
     fn select_tab(&mut self, tab: &'static str) {
         if self.active_tab == Some(tab) {
             return;
         }
+        self.held_nudge = None;
         let leaving_replace = self.active_tab == Some("Replace");
         if leaving_replace {
             if self.replacement_preview() {
@@ -316,7 +304,6 @@ impl EasyBuild {
         }
         if tab != "Paste" {
             self.clear_paste_preview();
-            self.library.requested = None;
             self.library.invalidate();
         }
         self.active_tab = Some(tab);
@@ -398,7 +385,7 @@ impl EasyBuild {
             return Err("Go back before starting another copy or paste.".into());
         }
         if self.job.is_some() || self.snapshot.is_some() {
-            return Err("Still copying. Open :copy to check progress.".into());
+            return Err("Still copying. Check progress in Ezbuilder.".into());
         }
         Room.info().ok_or_else(|| "Enter a room first.".into())
     }
@@ -415,16 +402,6 @@ impl EasyBuild {
         self.mover.suspend();
     }
 
-    fn enter_layouts(&mut self) -> bool {
-        if self.mover.running() {
-            Chat.notice("Finish the current move first.");
-            Self::PANEL.open();
-            return false;
-        }
-        self.leave_mover();
-        true
-    }
-
     fn layout_running(&self) -> bool {
         self.snapshot.is_some()
             || self.job.is_some()
@@ -438,6 +415,7 @@ impl EasyBuild {
     }
 
     fn clear_paste_preview(&mut self) {
+        self.held_nudge = None;
         if let Some(mut job) = self.importing.take() {
             job.clear_ghosts();
             self.prepared = job.into_prepared();
@@ -446,34 +424,6 @@ impl EasyBuild {
         }
         self.changing_settings = false;
         self.settings_picker = Default::default();
-    }
-
-    fn open_import(&mut self, words: &str) -> Result<(), String> {
-        let (filename, destination) = preview::command(words)?;
-        if filename.is_empty()
-            && let Some(tile) = destination
-            && let Some(job) = &mut self.importing
-        {
-            return job.request_origin(tile);
-        }
-        // Browsing saves works outside an editable room, just like the Library tab.
-        if words.trim().is_empty() && self.importing.is_some() {
-            self.changing_settings = false;
-            self.settings_picker = Default::default();
-            return Ok(());
-        }
-        if !words.trim().is_empty() {
-            self.ready_to_paste()?;
-        }
-        self.changing_settings = false;
-        self.settings_picker = Default::default();
-        self.library.invalidate();
-        self.library.requested = destination;
-        self.next_tab = Some("Paste");
-        if !filename.is_empty() {
-            self.start_paste(library::read(filename)?)?;
-        }
-        Ok(())
     }
 
     fn start_paste(&mut self, choice: (String, Vec<u8>)) -> Result<(), String> {
@@ -507,17 +457,11 @@ impl EasyBuild {
         job.state_override = state_override;
         job.wired_states = replacement.is_none() && self.tool.wired_states;
         job.replacement = replacement;
-        if let Some(tile) = job
-            .replacement
-            .as_ref()
-            .map(|r| r.origin)
-            .or(self.library.requested)
-        {
+        if let Some(tile) = job.replacement.as_ref().map(|r| r.origin) {
             job.request_origin(tile)?;
         }
         job.room_style = self.room_style;
         job.resume(&mut self.club)?;
-        self.library.requested = None;
         self.status.clear();
         if job.replacement.is_some() {
             self.mover.hold_replace_preview();
@@ -604,7 +548,11 @@ impl Events for EasyBuild {
             click.cancel();
             return;
         }
-        if self.changing_settings || self.snapshot.is_some() || self.job.is_some() {
+        if self.changing_settings
+            || self.save_request.is_some()
+            || self.snapshot.is_some()
+            || self.job.is_some()
+        {
             return;
         }
         if self.mover.capturing() && !matches!(click.target, Target::Window) {
@@ -622,8 +570,30 @@ impl Events for EasyBuild {
     }
 
     fn key_pressed(&mut self, press: &mut KeyPress) {
-        self.handle_key(press);
-        self.wake();
+        self.held_nudge = None;
+        if press.key == Key::Escape {
+            self.handle_escape(press);
+            self.wake();
+        }
+    }
+
+    fn key_released(&mut self, _: &plugins::events::KeyRelease) {
+        // The native shortcut callback supplies an action, not the physical
+        // key the player bound. Stop on any release, including a modifier.
+        self.held_nudge = None;
+    }
+
+    fn wired_variables(&mut self, _: &WiredVariables) {
+        // The SDK answers ask_variables only when the player may inspect.
+        // Ignore other tools' replies and anything arriving after revocation.
+        if self.wired_read.is_none()
+            && self
+                .job
+                .as_ref()
+                .is_some_and(|job| job.checking_read.is_some())
+        {
+            self.inspection_changed(true);
+        }
     }
 
     #[packets(
@@ -649,6 +619,7 @@ impl Events for EasyBuild {
         Incoming::Objects,
         Incoming::ObjectAdd,
         Incoming::ObjectUpdate,
+        Incoming::WiredPermissions,
         Incoming::WiredAllVariablesDiffs,
         Incoming::WiredFurniAction,
         Incoming::WiredFurniAddon,
@@ -658,6 +629,13 @@ impl Events for EasyBuild {
         Incoming::WiredFurniVariable
     )]
     fn packet_in(&mut self, packet: &mut PacketIn) {
+        if packet.name == Incoming::WiredPermissions {
+            // Rustbbo 1.4 sends can_modify first, then can_read.
+            if let [0 | 1, read @ (0 | 1), ..] = packet.body.as_slice() {
+                self.inspection_changed(*read == 1 || Room.info().is_some_and(|r| r.is_mine()));
+            }
+            return;
+        }
         if matches!(
             packet.name,
             Incoming::Items
@@ -668,6 +646,11 @@ impl Events for EasyBuild {
                 | Incoming::WiredMovements
         ) {
             self.positions.observe(packet);
+            if packet.name == Incoming::WiredMovements
+                && let Some(job) = &mut self.importing
+            {
+                job.ground_changed();
+            }
             return;
         }
         if packet.name == Incoming::FurniRecolorUpdate {
@@ -720,7 +703,9 @@ impl Events for EasyBuild {
     }
 
     fn room_left(&mut self, left: &RoomLeft) {
-        self.cancel_dialogs();
+        self.held_nudge = None;
+        self.wired_read = None;
+        self.cancel_save_request();
         self.tool = Default::default();
         self.positions.clear();
         self.changing_settings = false;
@@ -729,7 +714,6 @@ impl Events for EasyBuild {
         self.prepared = None;
         self.club.cancel();
         self.club.forget_usage();
-        self.library.requested = None;
         if !self
             .importing
             .as_mut()
@@ -796,36 +780,6 @@ impl Events for EasyBuild {
 
 #[actions]
 impl EasyBuild {
-    /// Adjust move and paste previews, e.g. :ghoststyle 60 cyan or :ghoststyle off.
-    #[command("ghoststyle")]
-    fn ghost_style_command(&mut self, words: String) {
-        let style = match self.ghost_style.changed(&words) {
-            Ok(style) => style,
-            Err(message) => {
-                self.notice(message);
-                return;
-            }
-        };
-        if self.ghost_style != style {
-            self.ghost_style = style;
-            self.style_changed();
-        }
-        self.notice(style.description());
-    }
-
-    /// Open a save, optionally at a specific tile.
-    #[command("importpreset")]
-    fn import_preset(&mut self, words: String) {
-        if !self.enter_layouts() {
-            return;
-        }
-        if let Err(why) = self.open_import(&words) {
-            self.notice(why)
-        }
-        self.sync_timers();
-        Self::PANEL.open();
-    }
-
     #[overlay]
     fn area_preview(&mut self, over: &mut Overlay) {
         if self.tool_active() {
@@ -837,87 +791,46 @@ impl EasyBuild {
         }
     }
 
-    /// Open the last copy directly in the paste preview.
-    #[command("lastcopy")]
-    fn last_copy(&mut self) {
-        if !self.enter_layouts() {
-            return;
-        }
-        if !self.layout_running() && !self.latest.is_empty() {
-            self.clear_paste_preview();
-            if let Err(why) = self.preview_last() {
-                self.notice(why);
-            }
-        } else if self.latest.is_empty() {
-            self.notice("Copy a tile or area first.");
-        }
-        self.sync_timers();
-        Self::PANEL.open();
+    // Rustbbo stores each binding by action name. Conditions let other
+    // plugins and normal room controls use the same keys outside a preview.
+    /// Move preview left (X -1)
+    #[key(Key::Left, if self.can_nudge(false))]
+    fn move_left(&mut self) {
+        self.nudge(0, -1);
     }
 
-    /// Open Save to copy furniture and WIRED.
-    #[command("copy")]
-    fn copy_command(&mut self) {
-        if self.mover.running() {
-            Self::PANEL.open();
-            return;
-        }
-        if !self.layout_running() {
-            self.clear_paste_preview();
-            self.next_tab = Some("Copy");
-            self.select_tab("Copy");
-            self.wake();
-        }
-        Self::PANEL.open();
+    /// Move preview right (X +1)
+    #[key(Key::Right, if self.can_nudge(false))]
+    fn move_right(&mut self) {
+        self.nudge(0, 1);
     }
 
-    /// Select and move furniture with a local preview.
-    #[command("move")]
-    fn move_command(&mut self) {
-        self.open_mover(false);
-        self.wake();
+    /// Move preview up (Y -1)
+    #[key(Key::Up, if self.can_nudge(false))]
+    fn move_up(&mut self) {
+        self.nudge(1, -1);
     }
 
-    /// Preview after picking a single item, stack or area.
-    #[command("quickmove")]
-    fn quick_move(&mut self) {
-        self.open_mover(true);
-        self.sync_timers();
+    /// Move preview down (Y +1)
+    #[key(Key::Down, if self.can_nudge(false))]
+    fn move_down(&mut self) {
+        self.nudge(1, 1);
     }
 
-    /// Open Ez-Builer, or return to an active operation.
-    #[command("easy")]
-    fn easy(&mut self) {
-        self.build_command();
+    /// Raise preview by 0.01 with stacker
+    #[key(Key::PageUp, if self.can_nudge(true))]
+    fn raise_preview(&mut self) {
+        self.nudge(2, 1);
     }
 
-    /// Open Ez-Builer and keep any active preview.
-    #[command("build")]
-    fn build_command(&mut self) {
-        if self.changing_settings {
-            self.close_settings();
-        }
-        if !self.mover.capturing()
-            && !self.mover.running()
-            && !self.layout_running()
-            && self.importing.is_none()
-        {
-            self.next_tab = Some("Move");
-            self.select_tab("Move");
-            self.wake();
-        }
-        Self::PANEL.open();
+    /// Lower preview by 0.01 with stacker
+    #[key(Key::PageDown, if self.can_nudge(true))]
+    fn lower_preview(&mut self) {
+        self.nudge(2, -1);
     }
 
-    /// Cancel a preview or stop moving after the current item.
-    #[command("abortmove")]
-    fn abort_move(&mut self) {
-        self.mover.cancel();
-        self.sync_timers();
-    }
-
-    /// Halt Ez-Builer immediately, without moving or picking up anything else.
-    #[command("stopbuild")]
+    /// Stop all Ezbuilder activity immediately. Completed changes stay in the room.
+    #[command("abort")]
     fn stop_build(&mut self) {
         self.halt();
     }
@@ -928,20 +841,28 @@ impl EasyBuild {
         self.wake();
     }
 
-    fn cancel_dialogs(&mut self) {
-        self.cancel_save_request();
-        Self::PASTE_ISSUE.close();
-    }
-
-    /// Open presets and building tools.
-    #[window("Ez-Builer", width = 430)]
-    #[command("easybuild")]
+    /// Import G-Preset JSON via Presets > Library > From clipboard. Click a shortcut below to change it. Esc cancels a preview or picker.
+    #[window("Ezbuilder", width = 430)]
+    #[command("ez")]
+    #[command("easybuilder")]
+    #[command("ezbuilder")]
     fn panel(&mut self, ui: &mut Ui) {
         self.panel_view(ui);
         self.wake();
     }
 
     fn panel_view(&mut self, ui: &mut Ui) {
+        // Only register one window. Rustbbo lists every window as an Open
+        // action in developer mode, including those that require a job.
+        if self.save_request.is_some() {
+            ui.id("save-preset", |ui| self.name_view(ui));
+            return;
+        }
+        if let Some(job) = self.importing.as_mut()
+            && job.issue_view(ui, &mut self.club)
+        {
+            return;
+        }
         // Keep a confirmed job's progress and Stop control accessible.
         if self.mover.running() {
             self.mover
@@ -968,82 +889,6 @@ impl EasyBuild {
             return;
         }
         self.editor(ui);
-    }
-
-    /// Name the current selection, area or whole room.
-    #[window("Save preset", width = 344)]
-    fn preset_name(&mut self, ui: &mut Ui) {
-        self.name_view(ui);
-        self.wake();
-    }
-
-    /// Review a paused operation without covering the room.
-    #[window("Paste paused", width = 368)]
-    fn paste_issue(&mut self, ui: &mut Ui) {
-        if !self
-            .importing
-            .as_mut()
-            .is_some_and(|job| job.issue_view(ui, &mut self.club))
-        {
-            Self::PASTE_ISSUE.close();
-        }
-        self.wake();
-    }
-
-    /// Show saved layouts or preview one at a tile. Example :paste desk 4 3.
-    #[command("paste")]
-    fn paste_command(&mut self, words: String) {
-        self.import_preset(words);
-    }
-
-    /// Open Presets to save furniture or browse your library.
-    #[command("presets")]
-    fn open_panel(&mut self) {
-        if self.importing.is_some() {
-            Self::PANEL.open();
-        } else {
-            self.copy_command();
-        }
-    }
-
-    /// Save a room.
-    #[command("copyall")]
-    fn copy_all(&mut self) {
-        self.export_room();
-    }
-
-    /// Choose an area or give both corners, e.g. :copyarea 1 2 3 4.
-    #[command("copyarea")]
-    fn copy_area(&mut self, words: String) {
-        self.export_area(words);
-    }
-
-    /// Save all floor furniture and WIRED in the current room.
-    #[command("exportall")]
-    fn export_all(&mut self) {
-        self.export_room()
-    }
-
-    /// Copy the current room with its WIRED settings.
-    #[command("exportroom")]
-    fn export_room(&mut self) {
-        if let Err(why) = self.request_save(None, false) {
-            self.notice(why)
-        }
-    }
-
-    /// Copy the area between two corners.
-    #[command("exportarea")]
-    fn export_area(&mut self, words: String) {
-        if words.trim().is_empty() {
-            self.select_area();
-            self.sync_timers();
-            Self::PANEL.open();
-        } else if let Err(why) =
-            Area::parse(&words).and_then(|area| self.request_save(Some(area), false))
-        {
-            self.notice(why)
-        }
     }
 
     fn tool_active(&self) -> bool {

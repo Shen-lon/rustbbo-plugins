@@ -102,7 +102,10 @@ fn replace_four_bc_blocks_preserves_the_sample_in_area_and_item_modes() {
     c.wait(Duration::from_secs(2));
     // The test SDK returns IDs only for the exact initial ghost calls.
     // Repainting those IDs also checks that changing opacity preserves the tint.
-    c.command(":ghoststyle 65 cyan");
+    c.open(EasyBuild::PANEL)
+        .click("Settings")
+        .slide("Opacity (%)", 65)
+        .click("Done");
     for (i, ghost) in expected.iter().enumerate() {
         let id = GhostId(400 + i as u32);
         assert!(
@@ -186,7 +189,10 @@ fn replace_one_example_can_use_the_samples_state_before_the_first_click() {
     pick(&mut c, &sample);
     c.open(EasyBuild::PANEL).story();
     c.wait(Duration::from_secs(2));
-    c.command(":ghoststyle 65 cyan");
+    c.open(EasyBuild::PANEL)
+        .click("Settings")
+        .slide("Opacity (%)", 65)
+        .click("Done");
     assert!(c.did(|| GhostId(701).change(&ghost.clone().opacity(65))));
     assert!(!c.did(|| Furniture.pick_up(original.id)));
 }

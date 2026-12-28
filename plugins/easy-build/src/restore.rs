@@ -141,6 +141,7 @@ pub(crate) struct Run {
     pub colors: crate::colors::Colors,
     pub origin: Tile,
     pub base: f32,
+    pub floor_base: f32,
     pub helper: Option<Furni>,
     // The active task owns the tile while moving it. Between consecutive
     // operations we keep the same helper, including its original home.
@@ -237,6 +238,7 @@ impl Run {
             terrain: Default::default(),
             origin,
             base,
+            floor_base: base,
             helper,
             working: None,
             multiple_spares: false,
@@ -582,7 +584,7 @@ impl Run {
                 let f = &p.furni[i];
                 self.skippable = true;
                 let mut task = if placement::floor_first(&f.class_name) {
-                    inventory[i].start(f, self.origin, self.base, None)?
+                    inventory[i].start(f, self.origin, self.floor_base, None)?
                 } else if f.is_trigger() {
                     let stage = self.staging.as_ref().ok_or("Missing staging area.")?;
                     let tile = stage.next_slot()?;
@@ -668,6 +670,7 @@ impl Run {
                     &self.live,
                     self.origin,
                     self.base,
+                    self.floor_base,
                     self.helper.as_ref(),
                 )?;
                 pose.exclude(parking);

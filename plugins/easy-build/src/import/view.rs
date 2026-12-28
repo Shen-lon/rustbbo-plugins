@@ -52,7 +52,22 @@ impl Import {
                 .longest(6)
                 .placeholder("0")
                 .changed();
+            self.height_field(ui);
         });
+        if self.stage == Stage::Ready && !self.ground.blocked.is_empty() {
+            ui.text("Red items need empty floor. Clear the space or move the preview.")
+                .small()
+                .color(Color::rgb(157, 35, 37));
+        } else if let Some(why) = self.height_error() {
+            ui.text(why).small().color(Color::rgb(157, 35, 37));
+        } else if self.stage == Stage::Ready && self.picker == Picking::None {
+            if self.adjust.active().is_some() {
+                ui.text("Click a destination to pin the preview.").small();
+            } else {
+                ui.text("Use Move shortcuts or click an axis, then a tile.")
+                    .small();
+            }
+        }
         if edited {
             self.escape();
             self.message.clear();
@@ -91,8 +106,10 @@ impl Import {
         if ghosts {
             if self.show_options {
                 ui.row(|ui| {
-                    ui.toggle("Flat preview", &mut self.flat_ghosts)
-                        .tip("Use the current stack height");
+                    ui.enabled(self.adjust.lift() == 0., |ui| {
+                        ui.toggle("Flat preview", &mut self.flat_ghosts)
+                            .tip("Use the current stack height");
+                    });
                     ui.enabled(!self.flat_ghosts && style.paint().is_some(), |ui| {
                         ui.toggle("Show heights", &mut self.show_heights);
                     });
@@ -507,6 +524,9 @@ impl Import {
                 }
             }
             if self.picker == Picking::None
+                && self.adjust.active().is_none()
+                && self.ground.blocked.is_empty()
+                && self.height_error().is_none()
                 && (self.options.drop_spare
                     || self.options.stack.is_none()
                     || self.parking.is_some())
@@ -565,11 +585,12 @@ impl Import {
         run.review(&self.recipe, &self.preset)
     }
 
-    // Both windows work on the same paused step. Closing the small window
-    // leaves the controls in the main window, even after a long repair.
+    // A paused operation owns the main panel until reviewed. Return true
+    // whenever we drew a prompt, even if a click just resolved it.
     pub(crate) fn issue_view(&mut self, ui: &mut Ui, club: &mut Club) -> bool {
         if self.stage == Stage::Ready && self.trigger_review && self.picker == Picking::None {
-            ui.title("Trigger area blocked");
+            ui.title("Paste paused");
+            ui.text("Trigger area blocked").bold();
             ui.text(&self.message);
             ui.text("Clear the area before retrying or choose a new spot in the preview.")
                 .small();
@@ -580,20 +601,20 @@ impl Import {
                     }
                 } else if ui.button("Review placement").clicked() {
                     self.trigger_review = false;
-                    crate::EasyBuild::PANEL.open();
                 }
             });
-            return self.stage == Stage::Ready && self.trigger_review;
+            return true;
         }
         let Some(title) = self.paused_review() else {
             return false;
         };
-        ui.title(title);
+        ui.title("Paste paused");
+        ui.text(title).bold();
         if !self.run.as_ref().is_some_and(|run| run.lost_item) {
             ui.text("Fix the problem in the room, then choose Retry. Closing this window keeps the paste paused.").small();
         }
         self.progress_ui(ui);
-        self.paused_review().is_some()
+        true
     }
 
     fn progress_ui(&mut self, ui: &mut Ui) {

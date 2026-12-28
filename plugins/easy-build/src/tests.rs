@@ -5,6 +5,8 @@ use plugins::packets::Write;
 use plugins::testing::Client;
 use serde_json::{Value, json};
 
+#[path = "copy_tests.rs"]
+mod copy_tests;
 #[path = "outside_tests.rs"]
 mod outside_tests;
 
@@ -285,8 +287,11 @@ fn export_can_skip_one_or_all_unreadable_wired_settings_and_keep_the_boxes() {
             item(602, "wf_xtra_or_eval", 7),
             item(202, "lamp", 8),
         ]);
-        c.command(":exportall");
-        c.open(EasyBuild::PRESET_NAME).click("Save");
+        c.open(EasyBuild::PANEL)
+            .tab("Presets")
+            .click("nav_save")
+            .click("Save whole room");
+        c.open(EasyBuild::PANEL).click("Save");
         c.wait(Duration::from_secs(1));
         c.happens(variables(true));
         c.wait(Duration::from_secs(14));
@@ -318,15 +323,18 @@ fn export_can_skip_one_or_all_unreadable_wired_settings_and_keep_the_boxes() {
         } else {
             "1 WIRED configuration skipped"
         }));
-        c.command(":exportall");
-        c.open(EasyBuild::PRESET_NAME).click("Save");
+        c.open(EasyBuild::PANEL)
+            .tab("Presets")
+            .click("nav_save")
+            .click("Save whole room");
+        c.open(EasyBuild::PANEL).click("Save");
         c.wait(Duration::from_secs(1));
         assert!(!c.plugin().job.as_ref().unwrap().always_skip);
     }
 }
 
 #[test]
-fn window_and_commands_work_in_sdk_and_leave_room_cancels() {
+fn window_controls_work_in_sdk_and_leave_room_cancels() {
     let mut c = Client::with(EasyBuild::default());
     c.when(|| Wired.can_edit(), true);
     c.when(
@@ -337,7 +345,7 @@ fn window_and_commands_work_in_sdk_and_leave_room_cancels() {
         .tab("Presets")
         .click("nav_save")
         .click("Save whole room");
-    c.open(EasyBuild::PRESET_NAME)
+    c.open(EasyBuild::PANEL)
         .write("Preset name", "OR test")
         .click("Save");
     c.wait(Duration::from_secs(1));
@@ -357,8 +365,11 @@ fn window_and_commands_work_in_sdk_and_leave_room_cancels() {
     );
     c.open(EasyBuild::PANEL).click("Copy JSON");
     assert!(c.did(|| Clipboard.write(&text)));
-    c.command(":exportroom");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(1));
     c.happens(RoomLeft { id: 1 });
     assert!(c.plugin().job.is_none());
@@ -366,15 +377,18 @@ fn window_and_commands_work_in_sdk_and_leave_room_cancels() {
 }
 
 #[test]
-fn export_all_command_ignores_an_unfinished_area_selection() {
+fn whole_room_ignores_an_unfinished_area_selection() {
     let mut c = builder(vec![item(1, "lamp", 1), item(2, "chair", 8)]);
     c.open(EasyBuild::PANEL)
         .tab("Presets")
         .click("nav_save")
         .pick("Multi-select", "Area");
     c.click_tile((1, 1));
-    c.command(":exportall");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     let result: serde_json::Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert_eq!(result["furni"].as_array().unwrap().len(), 2);
@@ -387,8 +401,11 @@ fn no_editor_rights_means_no_requests() {
     let mut c = Client::with(EasyBuild::default());
     c.when(|| Wired.can_edit(), false);
     c.when(|| Furniture.all(), vec![item(1, "lamp", 3)]);
-    c.command(":exportroom");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(3));
     assert!(c.plugin().job.is_none() && c.plugin().snapshot.is_none());
     assert!(c.plugin().last.is_empty());
@@ -423,7 +440,7 @@ fn furniture_only_saves_without_network_and_keeps_old_files() {
             .tab("Presets")
             .click("nav_save")
             .click("Save whole room");
-        c.open(EasyBuild::PRESET_NAME)
+        c.open(EasyBuild::PANEL)
             .write("Preset name", "Test")
             .click("Save");
         c.wait(Duration::from_secs(2));
@@ -470,7 +487,7 @@ fn settings_picks_do_not_choose_copy_corners_and_copy_can_ignore_filters() {
     c.click_tile((1, 8));
     c.click_tile((2, 8));
     c.open(panel).click("Save selection");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     let json: Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert_eq!(json["furni"].as_array().unwrap().len(), 1);
@@ -479,7 +496,7 @@ fn settings_picks_do_not_choose_copy_corners_and_copy_can_ignore_filters() {
         .toggle("Save")
         .click("Done")
         .click("Save whole room");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     let json: Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert_eq!(json["furni"].as_array().unwrap().len(), 2);
@@ -503,7 +520,7 @@ fn shared_class_filter_applies_to_room_and_area_before_wired_setup() {
         .write("Exclude", "wf_xtra_*")
         .click("Done")
         .click("Save whole room");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     let copied = |c: &Client<EasyBuild>| {
         let json: Value = serde_json::from_slice(&c.plugin().latest).unwrap();
@@ -512,17 +529,18 @@ fn shared_class_filter_applies_to_room_and_area_before_wired_setup() {
     };
     copied(&c);
     assert!(!c.did(|| Outgoing::Open.send(3)));
-    c.command(":copyarea 1 8 3 8");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    crate::tests::save_area(&mut c, (1, 8), (3, 8));
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     assert!(c.plugin().last.is_empty());
     copied(&c);
     let previous = c.plugin().latest.clone();
-    c.command(":copyarea 2 8 3 8");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    crate::tests::save_area(&mut c, (2, 8), (3, 8));
+    assert!(c.plugin().save_request.is_none());
+    assert!(!c.open(panel).shows("Save selection"));
     c.wait(Duration::from_secs(2));
     assert_eq!(c.plugin().latest, previous);
-    assert!(c.open(panel).story().contains("No furniture matches"));
+    assert!(c.plugin().snapshot.is_none() && c.plugin().job.is_none());
 }
 
 #[test]
@@ -536,7 +554,7 @@ fn advanced_rate_spaces_wired_reads_without_delaying_floor_scans() {
         .slide("Step delay (ms)", 800)
         .click("Done")
         .click("Save whole room");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     // Local indexing and the floor scan take two normal 200 ms ticks.
     c.wait(Duration::from_millis(1199));
     assert!(!c.did(|| Outgoing::WiredGetAllVariablesDiffs.send(0i32)));
@@ -568,7 +586,7 @@ fn new_recolor_ui_copy_json_uses_live_color_without_packet_details() {
     c.open(panel)
         .click("Use just this tile")
         .click("Save selection");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     assert!(c.open(panel).shows("No file saved"));
     c.open(panel).click("Copy JSON");
@@ -594,7 +612,7 @@ fn area_without_a_name_replaces_last_copy_but_never_creates_a_file() {
         .tab("Presets")
         .click("nav_save")
         .click("Save whole room");
-    c.open(EasyBuild::PRESET_NAME)
+    c.open(EasyBuild::PANEL)
         .write("Preset name", "room-1")
         .click("Save");
     c.wait(Duration::from_secs(2));
@@ -607,7 +625,7 @@ fn area_without_a_name_replaces_last_copy_but_never_creates_a_file() {
     c.open(panel)
         .click("Use just this tile")
         .click("Save selection");
-    c.open(EasyBuild::PRESET_NAME)
+    c.open(EasyBuild::PANEL)
         .write("Preset name", "   ")
         .click("Save");
     c.wait(Duration::from_secs(2));
@@ -632,7 +650,7 @@ fn area_without_a_name_replaces_last_copy_but_never_creates_a_file() {
 }
 
 #[test]
-fn named_areas_save_files_but_unnamed_command_copies_do_not() {
+fn named_areas_save_files_but_unnamed_copies_do_not() {
     let mut c = builder(vec![item(1, "lamp", 1)]);
     c.open(EasyBuild::PANEL)
         .tab("Presets")
@@ -641,7 +659,7 @@ fn named_areas_save_files_but_unnamed_command_copies_do_not() {
     c.click_tile((1, 8));
     c.click_tile((3, 8));
     c.open(EasyBuild::PANEL).click("Save selection");
-    c.open(EasyBuild::PRESET_NAME)
+    c.open(EasyBuild::PANEL)
         .write("Preset name", "Lamp group")
         .click("Save");
     c.wait(Duration::from_secs(2));
@@ -651,8 +669,8 @@ fn named_areas_save_files_but_unnamed_command_copies_do_not() {
         Some(&c.plugin().latest)
     );
     c.forget();
-    c.command(":copyarea 1 8 1 8");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    crate::tests::save_area(&mut c, (1, 8), (1, 8));
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     assert!(c.plugin().last.is_empty());
     assert!(!c.plugin().latest.is_empty());
@@ -686,7 +704,7 @@ fn picker_includes_corners_and_stacks_and_only_captures_two_clicks() {
     let picked = Area::between((6, 7).into(), (9, 8).into());
     assert!(c.open(EasyBuild::PANEL).shows(&picked.label()));
     c.open(EasyBuild::PANEL).click("Save selection");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(1));
     assert!(c.plugin().job.is_some());
     assert!(!c.happens(variables(true)).is_cancelled());
@@ -720,7 +738,7 @@ fn single_tile_uses_furni_anchor_and_skips_adjacent_stack() {
     c.open(EasyBuild::PANEL)
         .click("Use just this tile")
         .click("Save selection");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     let v: Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert_eq!(v["furni"].as_array().unwrap().len(), 2);
@@ -729,10 +747,10 @@ fn single_tile_uses_furni_anchor_and_skips_adjacent_stack() {
 }
 
 #[test]
-fn area_command_preserves_blank_margin_and_ignores_outside_additions() {
+fn area_selection_preserves_blank_margin_and_ignores_outside_additions() {
     let mut c = builder(vec![item(10, "lamp", 6), item(12, "lamp", 9)]);
-    c.command(":exportarea 8 9 4 3");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    crate::tests::save_area(&mut c, (8, 9), (4, 3));
+    c.open(EasyBuild::PANEL).click("Save");
     c.happens(FurniAdded {
         furni: item(15, "chair", 10),
     });
@@ -740,8 +758,8 @@ fn area_command_preserves_blank_margin_and_ignores_outside_additions() {
     let v: Value = serde_json::from_slice(&c.plugin().latest).unwrap();
     assert_eq!(v["furni"].as_array().unwrap().len(), 1);
     assert_eq!(v["furni"][0]["location"], json!({"x":2,"y":5,"z":2.5}));
-    c.command(":exportarea 4 3 8 9");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    crate::tests::save_area(&mut c, (4, 3), (8, 9));
+    c.open(EasyBuild::PANEL).click("Save");
     c.happens(FurniRemoved {
         furni: item(10, "lamp", 6),
     });
@@ -751,23 +769,24 @@ fn area_command_preserves_blank_margin_and_ignores_outside_additions() {
 #[test]
 fn invalid_or_empty_selection_cannot_start_a_full_room_export() {
     let mut c = builder(vec![item(10, "lamp", 6)]);
-    for words in [
-        "1 1 1",
-        "3 2 bad 4",
-        "-1 0 7 11",
-        "1 2 3 4 5",
-        "0 0 12 12",
-        "1 1 1 1",
-    ] {
-        c.command(&format!(":exportarea {words}"));
-        if c.is_open(EasyBuild::PRESET_NAME) {
-            c.open(EasyBuild::PRESET_NAME).click("Save");
-        }
-        c.wait(Duration::from_secs(1));
-        assert!(c.plugin().snapshot.is_none() && c.plugin().job.is_none());
-        assert!(c.plugin().latest.is_empty());
-        assert!(!c.plugin().status.is_empty());
+    let info = Room.info().unwrap();
+    for tile in [(-1, 0), (12, 12)] {
+        assert!(
+            Area::between((0, 0).into(), tile.into())
+                .validate(&info)
+                .is_err()
+        );
     }
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .pick("Multi-select", "Area");
+    c.click_tile((1, 1));
+    c.click_tile((1, 2));
+    assert!(!c.open(EasyBuild::PANEL).shows("Save selection"));
+    assert!(c.plugin().save_request.is_none());
+    assert!(c.plugin().snapshot.is_none() && c.plugin().job.is_none());
+    assert!(c.plugin().latest.is_empty());
 }
 
 #[test]
@@ -796,7 +815,7 @@ fn escaping_reselecting_and_leaving_clear_the_picker() {
 
 #[test]
 fn area_remaps_both_lists_and_snapshot_targets_from_the_same_origin() {
-    let a = Area::parse("9 9 3 7").unwrap();
+    let a = Area::between((9, 9).into(), (3, 7).into());
     let items = vec![
         item(901, "lamp", 2),
         item(202, "lamp", 6),
@@ -850,11 +869,14 @@ fn no_rights_are_needed_for_an_area_or_filter_that_excludes_wired() {
     let mut c = builder(vec![item(601, "wf_xtra_or_eval", 9), item(202, "lamp", 6)]);
     let panel = EasyBuild::PANEL;
     c.when(|| Wired.can_edit(), false);
-    c.command(":copyarea");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .pick("Multi-select", "Area");
     c.click_tile((5, 7));
     c.click_tile((7, 9));
     c.open(panel).click("Save selection");
-    c.open(EasyBuild::PRESET_NAME)
+    c.open(EasyBuild::PANEL)
         .write("Preset name", "Corner")
         .click("Save");
     c.wait(Duration::from_secs(2));
@@ -867,7 +889,7 @@ fn no_rights_are_needed_for_an_area_or_filter_that_excludes_wired() {
         .write("Exclude", "wf_*")
         .click("Done")
         .click("Save whole room");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     assert!(c.plugin().last.is_empty());
     assert!(!c.did(|| Outgoing::WiredGetAllVariablesDiffs.send(0i32)));
@@ -898,16 +920,16 @@ fn restricted_whole_room_and_area_save_only_the_chosen_physical_furniture() {
                     .tab("Presets")
                     .click("nav_save")
                     .click("Save whole room");
-                c.open(EasyBuild::PRESET_NAME)
+                c.open(EasyBuild::PANEL)
                     .write("Preset name", "Mixed")
                     .click("Save");
             } else {
-                c.command(":copyarea 1 7 11 9");
-                c.open(EasyBuild::PRESET_NAME).click("Save");
+                crate::tests::save_area(&mut c, (1, 7), (11, 9));
+                c.open(EasyBuild::PANEL).click("Save");
             }
             c.wait(Duration::from_secs(3));
             assert!(c.is_open(panel));
-            assert!(c.open(panel).shows("WIRED editing rights needed"));
+            assert!(c.open(panel).shows("WIRED inspection required"));
             assert!(c.plugin().latest.is_empty() && Storage.names().is_empty());
             c.open(panel).click(if keep {
                 "Save anyway"
@@ -954,14 +976,14 @@ fn wired_only_disables_empty_save_and_cancel_or_room_exit_preserves_previous_cop
     let panel = EasyBuild::PANEL;
     let mut c = builder(vec![item(601, "wf_xtra_or_eval", 9), item(202, "lamp", 6)]);
     c.when(|| Wired.can_edit(), false);
-    c.command(":copyarea 6 8 6 8");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    crate::tests::save_area(&mut c, (6, 8), (6, 8));
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(2));
     let before = c.plugin().latest.clone();
     assert!(!before.is_empty());
     for leave in [false, true] {
-        c.command(":copyarea 9 8 9 8");
-        c.open(EasyBuild::PRESET_NAME).click("Save");
+        crate::tests::save_area(&mut c, (9, 8), (9, 8));
+        c.open(EasyBuild::PANEL).click("Save");
         c.wait(Duration::from_secs(1));
         assert!(!c.open(panel).is_enabled("Don't save WIREDs"));
         assert!(c.open(panel).is_enabled("Save anyway"));
@@ -983,8 +1005,11 @@ fn losing_edit_rights_discards_saved_settings_and_ignores_late_replies() {
         item(602, "wf_xtra_or_eval", 10),
         item(202, "lamp", 6),
     ]);
-    c.command(":copyall");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(EasyBuild::PANEL).click("Save");
     c.wait(Duration::from_secs(1));
     c.happens(variables(true));
     c.wait(Duration::from_millis(400));
@@ -1115,16 +1140,19 @@ fn idle_has_no_wakeups_and_saves_can_wake_repeatedly() {
             from: f.tile,
         });
         assert_eq!(last, c.plugin().last_advance);
-        c.command(":easy");
+        c.command(":ezbuilder");
         c.open(EasyBuild::PANEL).tab("Presets").click("nav_save");
         assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());
         if pass == 1 {
             c.open(EasyBuild::PANEL).click("Save whole room");
         } else {
-            c.command(":copyall");
+            c.open(EasyBuild::PANEL)
+                .tab("Presets")
+                .click("nav_save")
+                .click("Save whole room");
         }
         assert!(c.plugin().timer.is_stopped());
-        c.open(EasyBuild::PRESET_NAME).click("Save");
+        c.open(EasyBuild::PANEL).click("Save");
         assert!(c.plugin().timer.is_running());
         c.close(EasyBuild::PANEL);
         c.wait(Duration::from_secs(4));
@@ -1134,61 +1162,97 @@ fn idle_has_no_wakeups_and_saves_can_wake_repeatedly() {
 }
 
 #[test]
-fn pickers_expire_without_job_polling_and_stopbuild_cancels_both_timers() {
+fn pickers_expire_without_job_polling_and_abort_cancels_both_timers() {
     let mut c = builder(vec![item(1, "lamp", 1)]);
     c.room_is_mine();
-    c.command(":copyarea");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .pick("Multi-select", "Area");
     assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_running());
     c.close(EasyBuild::PANEL);
     c.wait(Duration::from_secs(3));
     assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());
     assert!(!c.click_tile((1, 8)).is_cancelled());
-    c.command(":quickmove");
+    c.open(EasyBuild::PANEL)
+        .tab("Build tools")
+        .click("nav_move")
+        .click("Quick move");
     assert!(c.plugin().expiry.is_running());
-    c.command(":stopbuild");
+    c.command(":abort");
     assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());
-    c.command(":copyall");
-    c.open(EasyBuild::PRESET_NAME).click("Save");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(EasyBuild::PANEL).click("Save");
     assert!(c.plugin().timer.is_running());
-    c.command(":stopbuild");
+    c.command(":abort");
     c.wait(Duration::from_secs(3));
     assert!(c.plugin().latest.is_empty());
     assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());
 }
 
 #[test]
-fn preset_name_dialog_can_cancel_or_keep_a_whole_room_temporary() {
+fn preset_name_prompt_can_cancel_or_keep_a_whole_room_temporary() {
     let mut c = builder(vec![item(1, "lamp", 1)]);
-    let name = EasyBuild::PRESET_NAME;
-    c.command(":copyall");
-    assert!(c.is_open(name));
+    let name = EasyBuild::PANEL;
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    assert!(c.open(name).shows("Save preset"));
     assert!(!c.did(|| Outgoing::GetRoomEntryTile.send(())));
     c.open(name).write("Preset name", "First").click("Save");
     c.wait(Duration::from_secs(2));
-    assert!(!c.is_open(name));
+    assert!(c.plugin().save_request.is_none());
     let old = c.plugin().latest.clone();
     assert_eq!(Storage.read_bytes("First.json").unwrap(), old);
     c.open(EasyBuild::PANEL)
         .tab("Presets")
         .click("nav_save")
         .click("Save whole room");
-    assert!(c.is_open(name));
+    assert!(c.open(name).shows("Save preset"));
     assert_eq!(c.open(name).value("Preset name"), "");
     c.open(name)
         .write("Preset name", "Never save")
         .click("Cancel");
     c.wait(Duration::from_secs(2));
-    assert!(!c.is_open(name));
+    assert!(c.plugin().save_request.is_none());
     assert_eq!(c.plugin().latest, old);
-    c.command(":exportroom");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
     c.open(name).write("Preset name", "   ").click("Save");
     c.wait(Duration::from_secs(2));
     assert!(c.plugin().last.is_empty());
     assert!(!c.plugin().latest.is_empty());
     assert_eq!(Storage.names(), ["First.json"]);
-    c.command(":copyall");
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
     c.happens(RoomLeft { id: 1 });
-    assert!(!c.is_open(name));
+    assert!(c.plugin().save_request.is_none());
+}
+
+#[test]
+fn reopening_with_an_alias_preserves_the_name_until_escape() {
+    let mut c = builder(vec![item(1, "lamp", 1)]);
+    let panel = EasyBuild::PANEL;
+    c.open(panel)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(panel).write("Preset name", "Draft");
+    c.command(":ez");
+    assert!(!c.is_open(panel));
+    c.command(":easybuilder");
+    assert_eq!(c.open(panel).value("Preset name"), "Draft");
+    c.press(Key::Escape);
+    assert!(c.open(panel).shows("Save whole room"));
+    assert!(c.plugin().save_request.is_none() && Storage.names().is_empty());
 }
 
 #[test]
@@ -1202,13 +1266,45 @@ fn changing_the_selection_during_naming_requires_review() {
     c.click_tile((1, 8));
     c.click_tile((2, 8));
     c.open(panel).click("Save selection");
-    assert!(c.is_open(EasyBuild::PRESET_NAME));
+    assert!(c.open(EasyBuild::PANEL).shows("Preset name"));
     c.open(EasyBuild::SELECTED_ITEMS)
         .click_slot(1)
         .click("Deselect");
-    c.open(EasyBuild::PRESET_NAME)
+    c.open(EasyBuild::PANEL)
         .write("Preset name", "Changed")
         .click("Save");
     assert!(c.plugin().snapshot.is_none() && Storage.names().is_empty());
     assert!(c.plugin().status.contains("selection changed"));
+}
+
+#[test]
+fn abort_clears_the_name_prompt_and_preserves_saved_files() {
+    let mut c = builder(vec![item(1, "lamp", 1)]);
+    c.open(EasyBuild::PANEL)
+        .tab("Presets")
+        .click("nav_save")
+        .click("Save whole room");
+    c.open(EasyBuild::PANEL).write("Preset name", "Abandoned");
+    c.command(":abort");
+    assert!(!c.open(EasyBuild::PANEL).shows("Preset name"));
+    assert!(c.plugin().save_request.is_none());
+    c.wait(Duration::from_secs(5));
+    assert!(Storage.names().is_empty() && c.plugin().latest.is_empty());
+}
+
+pub(crate) fn save_area(c: &mut Client<EasyBuild>, a: (i32, i32), b: (i32, i32)) {
+    let panel = EasyBuild::PANEL;
+    c.command(":abort");
+    c.open(panel)
+        .tab("Presets")
+        .click("nav_save")
+        .pick("Multi-select", "Area");
+    c.click_tile(a);
+    c.click_tile(b);
+    if c.open(panel).shows("Use just this tile") {
+        c.open(panel).click("Use just this tile");
+    }
+    if c.open(panel).shows("Save selection") {
+        c.open(panel).click("Save selection");
+    }
 }

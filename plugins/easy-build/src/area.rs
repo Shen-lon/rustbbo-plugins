@@ -15,23 +15,6 @@ impl Area {
         }
     }
 
-    pub fn parse(words: &str) -> Result<Self, String> {
-        let usage = "Use :copyarea 4 3 8 6 with the two corners of your area.";
-        let mut words = words.split_whitespace();
-        let mut number = || {
-            words
-                .next()
-                .and_then(|v| v.parse::<i32>().ok())
-                .ok_or(usage)
-        };
-        let a = (number()?, number()?).into();
-        let b = (number()?, number()?).into();
-        if words.next().is_some() {
-            return Err(usage.into());
-        }
-        Ok(Self::between(a, b))
-    }
-
     pub fn validate(self, room: &RoomInfo) -> Result<(), String> {
         if self.min.x < 0 || self.min.y < 0 || self.max.x >= room.width || self.max.y >= room.length
         {

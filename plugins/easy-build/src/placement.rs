@@ -34,6 +34,11 @@ pub(crate) fn at_height(actual: f32, wanted: f32) -> bool {
     (actual - wanted).abs() <= HEIGHT_TOLERANCE
 }
 
+// A one-centimetre nudge must not be rounded away when choosing a landing.
+pub(crate) fn same_level(actual: f32, wanted: f32) -> bool {
+    (actual - wanted).abs() <= 0.0051
+}
+
 // Rustbbo session/ownership.rs separates club pieces from both inventory
 // objects and temporary WIRED-generated items by the live ID range.
 pub(crate) fn club_id(id: i32) -> bool {
@@ -123,7 +128,7 @@ pub(crate) fn occupies(f: &Furni, tile: Tile) -> bool {
 /// Room.height masks the stack's blocked bit. Even a matching height,
 /// including zero, can be on top of furniture that needs a stack tile.
 pub(crate) fn needs_helper(tile: Tile, z: f32, top: f32, size: (i32, i32)) -> bool {
-    !at_height(top, z)
+    !same_level(top, z)
         || Room
             .floor_height(tile)
             .is_some_and(|floor| top > floor + 0.0051)

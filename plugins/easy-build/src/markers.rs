@@ -25,12 +25,12 @@ pub(crate) fn pixel_unit() -> i32 {
     if Camera.is_mirrored() { -unit } else { unit }
 }
 
-pub fn draw(over: &mut Overlay, items: &[Place], origin: Tile, base: f32) {
+pub fn draw(over: &mut Overlay, items: &[Place], origin: Tile, (base, lift): (f32, f32)) {
     let unit = pixel_unit() as f32;
     let mut stacks = BTreeMap::new();
     // Rustbbo allows 500 overlay marks. Reserve space for the outline,
     // staging tiles, start label and helper controls. Ghosts have a separate budget.
-    const MAX_LABELS: usize = 300;
+    const MAX_LABELS: usize = 210;
     let mut positions = Vec::with_capacity(items.len().min(MAX_LABELS));
     for item in items.iter().take(MAX_LABELS) {
         let pos = &item.location;
@@ -45,7 +45,7 @@ pub fn draw(over: &mut Overlay, items: &[Place], origin: Tile, base: f32) {
                 .filter(|h| h.is_finite())
                 .unwrap_or(base)
         });
-        let z = base + pos.z;
+        let z = crate::preview::height(item, base, lift);
         positions.push(Height {
             at,
             z,

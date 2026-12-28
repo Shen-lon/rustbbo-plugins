@@ -31,13 +31,16 @@ fn partial_paste_keeps_offsets_and_duplicates_with_one_click() {
     );
     // Ghost::show is a query in the SDK mock. Repaint the handles to
     // verify exactly which pieces made it into the preview.
-    c.command(":ghoststyle 60 plain");
+    c.open(EasyBuild::PANEL)
+        .click("Settings")
+        .slide("Opacity (%)", 60)
+        .click("Done");
     assert_eq!(changes(&c), 1);
     let expected = Ghost::new("lamp", (5, 4))
         .direction(Direction::North)
         .state(0)
         .height(0.0);
-    assert!(changed(&c, 1001, &expected, Paint::new().opacity(60)));
+    assert!(changed(&c, 1001, &expected, cyan(60)));
     c.open(EasyBuild::PANEL).click("Paste here");
     no_live_changes(&c);
     assert!(c.question().is_none());

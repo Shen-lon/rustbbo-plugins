@@ -36,22 +36,15 @@ pub(crate) fn parse(text: &str, height: bool, max: i32) -> Option<i32> {
 }
 
 impl Mover {
-    // The SDK reserves keys for focused chat and input fields.
-    pub(crate) fn nudge(&mut self, key: Key) -> bool {
-        if self.running() || !matches!(self.mode, Mode::Aim | Mode::Adjust | Mode::Axis(..)) {
-            return false;
-        }
-        let (axis, by) = match key {
-            Key::Left => (0, -1),
-            Key::Right => (0, 1),
-            Key::Up => (1, -1),
-            Key::Down => (1, 1),
-            Key::PageUp if self.offset.stack => (2, 1),
-            Key::PageDown if self.offset.stack => (2, -1),
-            _ => return false,
-        };
+    pub(crate) fn can_nudge(&self, height: bool) -> bool {
+        !self.running()
+            && matches!(self.mode, Mode::Aim | Mode::Adjust | Mode::Axis(..))
+            && (!height || self.offset.stack)
+    }
+
+    pub(crate) fn nudge(&mut self, axis: usize, by: i32) {
         let Some(info) = Room.info() else {
-            return false;
+            return;
         };
         let (value, limit) = match axis {
             0 => (&mut self.offset.x, info.width.max(1)),
@@ -62,7 +55,6 @@ impl Mover {
         self.edits[axis] = None;
         self.mode = Mode::Adjust;
         self.rebuild();
-        true
     }
 
     pub(super) fn offset_fields(&mut self, ui: &mut Ui, info: &RoomInfo) -> bool {

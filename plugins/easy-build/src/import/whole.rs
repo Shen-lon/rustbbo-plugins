@@ -33,6 +33,24 @@ struct Pad {
     trigger: Option<Tile>,
 }
 
+#[test]
+fn temporary_work_floor_keeps_high_tiles_and_holes() {
+    let plan = Floorplan {
+        map: "xxxxy\rxzxyz\r".into(),
+        origin: (1, 1),
+        entrance: None,
+    };
+    let pad = Pad::build(&plan, Options::default(), 0).unwrap();
+    let width = pad.expanded.size().unwrap().0;
+    for (x, level) in [None, Some(35.), None, Some(34.), Some(35.)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(pad.expanded.level(width, (x as i32, 1).into()), level);
+    }
+    assert_eq!(pad.expanded.level(width, pad.at), Some(35.));
+}
+
 impl Pad {
     fn contains(&self, t: Tile) -> bool {
         (self.at.x..self.at.x + self.width).contains(&t.x)
@@ -105,10 +123,10 @@ impl Pad {
                 } else {
                     at_level(x, y)
                 };
-                map.push(
-                    z.and_then(|z| char::from_digit(z as u32, 33))
-                        .unwrap_or('x'),
-                );
+                map.push(match z {
+                    Some(z) => crate::floorplan::level_code(z).ok_or("Invalid floor height.")?,
+                    None => 'x',
+                });
             }
             map.push('\r');
         }

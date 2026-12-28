@@ -212,11 +212,19 @@ impl Import {
     }
 
     pub(super) fn begin(&mut self, club: &mut Club) -> Result<(), String> {
+        if let Some(why) = self.height_error() {
+            return Err(why.into());
+        }
         let info = Room
             .info()
             .filter(|r| r.id == self.room && allowed(r))
             .ok_or("Room or editing rights changed.")?;
         let origin = self.anchor.ok_or("Select a location first.")?;
+        self.ground.invalidate();
+        self.check_ground(&info, origin);
+        if !self.ground.blocked.is_empty() {
+            return Ok(());
+        }
         self.check_edits(origin)?;
         self.preset.check_outside()?;
         self.trigger_review = false;
@@ -227,7 +235,7 @@ impl Import {
         {
             if self.stage == Stage::Ready {
                 self.trigger_review = true;
-                crate::EasyBuild::PASTE_ISSUE.open();
+                crate::EasyBuild::PANEL.open();
             }
             return Err(why);
         }
@@ -285,7 +293,13 @@ impl Import {
             self.stage = Stage::Run;
             return;
         }
-        let mut run = Run::new(origin, self.base, self.helper.clone(), self.staging.take());
+        let mut run = Run::new(
+            origin,
+            self.landing_base(),
+            self.helper.clone(),
+            self.staging.take(),
+        );
+        run.floor_base = self.base;
         run.terrain = self.terrain.clone();
         run.wired_states = self.wired_states;
         if let Some(part) = self.partial.as_ref() {

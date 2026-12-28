@@ -1,16 +1,18 @@
-# Ez-Builer
+# Ezbuilder
 
-Copy and import presets, Move, pickup, replace Furnis and use tools to easily build your rooms
+Export and import room presets, move or pick up a group of furni, and replace items with a single piece or a pattern.
 
-Open **Plugins → Ez-Builer → Open** or type `:easy` in a room you can edit.
-If you also use Building Tools, disable it first to avoid overlapping shortcuts.
+Choose **Plugins → Ezbuilder → Open** or type `:ez`, `:easybuilder` or `:ezbuilder`.
+Ezbuilder follows your hotel language and supports English, Spanish, Portuguese, German, French, Italian, Dutch, Finnish and Turkish.
 
 ## Copy a build
 
 1. In **Presets → Save**, choose **Area** and click two opposite corners. You can also select individual items or choose **Save whole room**.
 2. Save with a name to keep the preset in your local library. Leave the name blank for a temporary copy that lasts until the next copy or restart.
-3. In **Library**, click a preset name, choose **Last copy** or import JSON with **From clipboard**.
-4. Position and rotate the preview. Check the furniture requirements and confirm the paste. You need the items in your inventory or access to them through Builders' Club.
+3. In **Library**, click a preset name or choose **Last copy**. To import a G-Preset JSON file, copy its contents and choose **From clipboard**.
+4. Position and rotate the preview. Check the furniture requirements and confirm the paste. You need editing rights and access to the items through your inventory or Builders' Club.
+
+WIRED inspection rights let you read the WIRED setup when copying. **Keep outside links** preserves links to furniture outside the preset when copying and pasting within the same room.
 
 If a trigger or WIRED setup pauses, fix the problem in the room, close the WIRED editor and choose **Retry** to continue from that step. Some links require matching variables and add-ons in the destination room.
 
@@ -18,19 +20,36 @@ If a trigger or WIRED setup pauses, fix the problem in the room, close the WIRED
 
 | Tool | What to do |
 | --- | --- |
-| Move | Select items, a type, a stack or an area. Preview a move or rotate a duplicate. |
+| Move | Select items, a type, a stack or an area. Move the selection or choose **Duplicate** to preview a copy. |
 | Pick up | Preview the room with the selection hidden. Go back to adjust it or confirm pickup. |
 | Replace | Swap each selected piece for a single item or a pattern. For example, replace a 2 × 2 tile with four colored blocks. |
 | Placing tools | Apply the properties you enable, such as height, rotation, state or color, on click or drop. |
 
 Use **Settings** to choose your furniture source and stack tile. Automatic stacking defaults to a 4 × 4 tile. Keep a spare available and leave space for it.
 
+## Position a move, paste or duplicate
+
+Click a destination tile, use the X, Y and Z handles or type coordinates in the preview. You can also change the six movement shortcuts on the plugin page.
+
+| Default keys | Action |
+| --- | --- |
+| Left / Right | Move one tile along X. |
+| Up / Down | Move one tile along Y. |
+| Page Up / Page Down | Raise or lower the preview by 0.01 with stacking enabled. |
+| Esc | Cancel the current preview or picker. |
+
+Tap for one step or hold to repeat after a short delay. Releasing any key stops the repeat. After 12 seconds, release and press again to continue.
+
+When pasting or duplicating a mixed group, a Z offset moves the stackable pieces. Water patches and other floor-only pieces keep their original height relative to the destination floor. A red preview marks an occupied footprint. Clear the space or choose another tile before confirming.
+
+[Moving a group](pictures/1-move.png) · [Saving a room](pictures/2-save.png)
+
 ## Before you confirm
 
-Ez-Builer processes furniture and WIRED in sequence. Closing the window lets a confirmed job continue. Type **`:stopbuild`** to halt it. Changes already accepted by the room stay in place. There is no undo, and picking up furniture can break WIRED links.
+Ezbuilder processes furniture and WIRED in sequence. Closing the window lets a confirmed job continue. Type **`:abort`** to stop all Ezbuilder activity. Other plugins can also respond to this command. Changes already accepted by the room stay in place. There is no undo, and picking up furniture can break WIRED links.
 
 Presets are stored locally under the existing `easy-build` plugin ID. Clipboard import and export run when you request them. Check for private text and WIRED settings before sharing a preset.
 
 ## Credits
 
-Created by -Shenlon from the Building Tools project with coding assistance from Codex. The icon, axis controls, key images and remove button come from that project. The warehouse lookup table contains Habbo furniture class, type and Builders' Club offer IDs. See the [Rustbbo license](LICENSE-rustbbo.txt) for the SDK.
+Created by -Shenlon from the Building Tools project with coding assistance from Codex. The icon, axis controls, key images and remove button come from that project. The author supplied both room screenshots, which show the earlier Easy Build interface. The warehouse lookup table contains Habbo furniture class, type and Builders' Club offer IDs. See the [Rustbbo license](LICENSE-rustbbo.txt) for the SDK.

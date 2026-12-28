@@ -535,7 +535,11 @@ impl Placement {
             self.correction = Correction::Sent(now);
             return Ok(None);
         }
-        let wrong_height = !at_height(f.height, self.z);
+        let wrong_height = if self.using_helper {
+            !same_level(f.height, self.z)
+        } else {
+            !at_height(f.height, self.z)
+        };
         if wrong_height
             && f.direction == self.direction
             && let Some(h) = &mut self.helper

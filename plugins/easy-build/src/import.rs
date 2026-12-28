@@ -14,8 +14,10 @@ use crate::{
     supply::{Cart, Options, Source, Stock},
 };
 use plugins::prelude::*;
+mod adjust;
 mod availability;
 mod execution;
+mod ground;
 mod location;
 mod overlay;
 mod support;
@@ -115,6 +117,8 @@ pub(crate) struct Import {
     anchor: Option<Tile>,
     requested: Option<Tile>,
     coords: [String; 2],
+    adjust: adjust::Adjust,
+    ground: ground::Ground,
     ghosts: Ghosts,
     replacement_bounds: Option<Area>,
     originals_hidden: bool,
@@ -206,6 +210,8 @@ impl Import {
             anchor: None,
             requested: None,
             coords: Default::default(),
+            adjust: Default::default(),
+            ground: Default::default(),
             ghosts: Ghosts::default(),
             replacement_bounds: None,
             originals_hidden: false,
@@ -375,6 +381,7 @@ impl Import {
     }
 
     pub fn added(&mut self, f: &Furni) {
+        self.ground.invalidate();
         self.kit.added(f);
         if let Some(drop) = &mut self.dropping {
             drop.added(f)
@@ -384,6 +391,7 @@ impl Import {
         }
     }
     pub fn moved(&mut self, f: &Furni) {
+        self.ground.invalidate();
         if let Some(run) = &mut self.run {
             run.moved(f);
         }
@@ -398,6 +406,7 @@ impl Import {
         }
     }
     pub fn removed(&mut self, f: &Furni) {
+        self.ground.invalidate();
         if let Some(run) = &mut self.run {
             let lost = run.lost_item;
             run.removed(f);
@@ -406,7 +415,7 @@ impl Import {
                 && !lost
                 && run.review(&self.recipe, &self.preset).is_some()
             {
-                crate::EasyBuild::PASTE_ISSUE.open();
+                crate::EasyBuild::PANEL.open();
             }
         }
         if self.picking_up.is_some_and(|(id, _)| id == f.id) {
@@ -414,6 +423,15 @@ impl Import {
         }
     }
     pub fn receive(&mut self, p: &PacketIn) {
+        if matches!(
+            p.name,
+            Incoming::HeightMap
+                | Incoming::HeightMapUpdate
+                | Incoming::Objects
+                | Incoming::ObjectUpdate
+        ) {
+            self.ground.invalidate();
+        }
         self.room_style.observe(p);
         self.floor_reply(p);
         if let Some(run) = &mut self.run {
@@ -449,7 +467,7 @@ impl Import {
                 self.message =
                     "Preview expired. Pick a location or apply the coordinates again.".into();
             }
-            self.update_ghosts(&info, style);
+            self.track_handle();
         }
         if let Err(why) = self.step(club) {
             match self.stage {
@@ -458,14 +476,21 @@ impl Import {
                     self.end();
                 }
                 Stage::Check => {
+                    // Keep a failed pin as the keyboard cursor. The next
+                    // arrow can cross a gap without jumping to the mouse.
+                    let failed = self.anchor;
                     self.pick(Picking::Origin);
+                    if self.replacement.is_none() {
+                        self.anchor = failed;
+                        self.picker = Picking::None;
+                    }
                     self.message = why;
                 }
                 Stage::Run => {
                     if let Some(run) = &mut self.run {
                         run.paused = Some(why.clone());
                         if run.review(&self.recipe, &self.preset).is_some() {
-                            crate::EasyBuild::PASTE_ISSUE.open();
+                            crate::EasyBuild::PANEL.open();
                         } else if run.always_skip && run.skip(&self.preset, &self.recipe) {
                             return;
                         }
@@ -506,6 +531,10 @@ impl Import {
         // finish. Run after the transition, which can clear old paste ghosts.
         if self.replacement.is_some() {
             self.update_replacement(&info, style);
+        } else if self.in_preview() {
+            // Draw the newly checked position on this tick, even during
+            // repeated key presses or continuous motion on an axis.
+            self.update_ghosts(&info, style);
         }
     }
 

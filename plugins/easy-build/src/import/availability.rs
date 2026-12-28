@@ -56,6 +56,8 @@ impl Import {
         self.kit = Default::default();
         self.picker = Picking::None;
         self.anchor = None;
+        self.adjust = Default::default();
+        self.ground = Default::default();
         self.parking = None;
         self.staging = None;
         self.helper = None;
@@ -238,6 +240,7 @@ impl Import {
             if !self.message.is_empty() {
                 Chat.notice(&self.message);
             }
+            self.adjust = adjust::Adjust::new(&self.preset);
             if self.using_saved_position() {
                 self.whole_choices();
                 return Ok(());

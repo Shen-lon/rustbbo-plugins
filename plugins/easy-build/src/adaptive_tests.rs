@@ -7,6 +7,12 @@ const PANEL: plugins::windows::Opener = EasyBuild::PANEL;
 const SECOND: Duration = Duration::from_secs(1);
 
 fn paste(c: &mut Client<EasyBuild>, at: (i32, i32)) {
+    pin_paste(c, at);
+    c.open(PANEL).click("Paste here");
+    c.wait(SECOND);
+}
+
+fn pin_paste(c: &mut Client<EasyBuild>, at: (i32, i32)) {
     c.open(PANEL)
         .click("Settings")
         .pick("Stacking", "Drop a spare")
@@ -20,8 +26,6 @@ fn paste(c: &mut Client<EasyBuild>, at: (i32, i32)) {
     );
     load(c);
     c.click_tile(at);
-    c.wait(SECOND);
-    c.open(PANEL).click("Paste here");
     c.wait(SECOND);
 }
 
@@ -255,8 +259,33 @@ fn only_floor_items_never_drop_a_spare_and_blocked_footprints_can_retry() {
         tile: Some((7, 8).into()),
         ..Default::default()
     };
+    pin_paste(&mut c, (7, 7));
+    assert!(!c.plugin().can_nudge(true));
+    // The occupied square is under the far end of the rotated water patch.
+    c.when(|| Furniture.all(), vec![other.clone()]);
+    c.happens(FurniAdded {
+        furni: other.clone(),
+    });
+    c.wait(SECOND);
+    let red = cyan(78)
+        .tint(Color::rgb(255, 100, 100))
+        .outline(Color::rgb(243, 67, 62));
+    let water = Ghost::new("bw_water_2", (7, 7))
+        .direction(Direction::East)
+        .height(0.);
+    assert!(changed(&c, 1000, &water, red));
+    assert!(c.open(PANEL).shows("Red items need empty floor"));
+    assert!(!c.open(PANEL).shows("Paste here"));
+    c.when(|| Furniture.all(), vec![]);
+    c.happens(FurniRemoved {
+        furni: other.clone(),
+    });
+    c.wait(SECOND);
+    assert!(changed(&c, 1000, &water, cyan(78)));
+    c.open(PANEL).click("Paste here");
+    // A second obstruction after confirmation still has a safe retry.
     c.when(|| Furniture.all(), vec![other]);
-    paste(&mut c, (7, 7));
+    c.wait(SECOND);
     assert!(c.open(PANEL).shows("Clear the floor"), "{:?}", c.done());
     assert!(!c.did(|| Outgoing::PlaceObject.send("-1 7 7 2".to_string())));
     c.when(|| Furniture.all(), vec![]);
@@ -264,6 +293,108 @@ fn only_floor_items_never_drop_a_spare_and_blocked_footprints_can_retry() {
     c.wait(SECOND);
     assert!(c.did(|| Outgoing::PlaceObject.send("-1 7 7 2".to_string())));
     assert!(!c.did(|| Inventory.place_at(-2, (1, 1))));
+}
+
+#[test]
+fn raising_a_mixed_paste_keeps_water_at_its_level_in_preview_and_on_drop() {
+    let save = json!({"furni":[
+        {"id":1,"className":"bw_water_1","location":{"x":0,"y":0,"z":0}},
+        {"id":2,"className":"lamp","location":{"x":1,"y":0,"z":0}}
+    ]});
+    let mut c = room(save, &["bw_water_1", "lamp", ONE]);
+    c.when(|| Room.tiles(), vec![(1, 1).into()]);
+    c.open(PANEL)
+        .click("Settings")
+        .pick("Stacking", "Automatic")
+        .click("Done");
+    load(&mut c);
+    c.click_tile((3, 4));
+    c.wait(SECOND);
+    assert!(c.plugin().can_nudge(true));
+    c.forget();
+    c.open(PANEL).write("Z offset", "1.25");
+    c.wait(SECOND);
+    let lamp = Ghost::new("lamp", (4, 4))
+        .direction(Direction::North)
+        .height(1.25);
+    assert!(changed(&c, 1001, &lamp, cyan(78)));
+    assert_eq!(changes(&c), 1);
+    assert!(!c.open(PANEL).shows("No stack tile needed"));
+    c.open(PANEL)
+        .click("Preview options")
+        .toggle("Show heights");
+    assert!(c.draws("1.25"));
+    no_live_changes(&c);
+    c.open(PANEL).click("Paste here");
+    c.wait(SECOND);
+    assert!(
+        c.did(|| Inventory.place_at(-1, (3, 4))),
+        "{}",
+        c.open(PANEL).story()
+    );
+    assert!(!c.did(|| Inventory.place_at(-3, (1, 1))));
+    placed(&mut c, owned(-1, "bw_water_1"), 72, (3, 4));
+    c.wait(SECOND);
+    assert!(
+        c.did(|| Inventory.place_at(-3, (1, 1))),
+        "{}",
+        c.open(PANEL).story()
+    );
+    placed(&mut c, owned(-3, ONE), 81, (1, 1));
+    c.wait(SECOND);
+    let mut tile = Furniture.with_id(81.into()).unwrap();
+    tile.tile = Some((4, 4).into());
+    c.when(|| Furniture.with_id(81.into()), Some(tile.clone()));
+    c.wait(SECOND);
+    assert!(
+        c.did(|| Outgoing::SetCustomStackingHeight.send((81i32, 125i32))),
+        "{}",
+        c.open(PANEL).story()
+    );
+    tile.height = 1.25;
+    c.when(|| Furniture.with_id(81.into()), Some(tile));
+    c.wait(SECOND);
+    assert!(c.did(|| Inventory.place_at(-2, (4, 4))));
+}
+
+#[test]
+fn a_late_obstruction_cannot_start_a_mixed_paste_or_paint_the_lamp_red() {
+    let save = json!({"furni":[
+        {"id":1,"className":"bw_water_1","location":{"x":0,"y":0,"z":0}},
+        {"id":2,"className":"lamp","location":{"x":0,"y":0,"z":1}}
+    ]});
+    let mut c = room(save, &["bw_water_1", "lamp", ONE]);
+    c.open(PANEL)
+        .click("Settings")
+        .pick("Stacking", "Automatic")
+        .click("Done");
+    load(&mut c);
+    c.click_tile((3, 4));
+    c.wait(SECOND);
+    c.open(PANEL).write("Z offset", "-0.50");
+    c.wait(SECOND);
+    assert!(c.open(PANEL).shows("Paste here"));
+    c.forget();
+    let rug = Furni {
+        id: 84.into(),
+        class: FurniClass {
+            width: 2,
+            length: 1,
+            ..Default::default()
+        },
+        tile: Some((2, 4).into()),
+        ..Default::default()
+    };
+    c.when(|| Furniture.all(), vec![rug]);
+    c.open(PANEL).click("Paste here");
+    c.wait(SECOND);
+    assert!(c.open(PANEL).shows("Red items need empty floor"));
+    assert_eq!(changes(&c), 1);
+    no_live_changes(&c);
+    tap(&mut c, Key::Right);
+    c.wait(SECOND);
+    assert!(c.open(PANEL).shows("Paste here"));
+    assert_eq!(c.open(PANEL).value("Z offset"), "-0.50");
 }
 
 #[test]

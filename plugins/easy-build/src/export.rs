@@ -1,4 +1,4 @@
-use crate::{decode, preset::Layout};
+use crate::{decode, floorplan::ScanError, preset::Layout};
 use plugins::prelude::{Incoming, Tile};
 use std::time::Duration;
 
@@ -20,9 +20,13 @@ pub(crate) struct Export {
     pub always_skip: bool,
     pub skipped: usize,
     pub awaiting_choice: bool,
+    pub checking_read: Option<Duration>,
     pub excluded: usize,
     pub encoded: Option<Vec<u8>>,
     scan: Option<crate::floorplan::Scan>,
+    pub omitted_floor: Option<ScanError>,
+    retried_height: bool,
+    pub original_heights: bool,
     floor: Option<Tile>,
     lowest: Option<f32>,
     got_variables: bool,
@@ -43,9 +47,13 @@ impl Export {
             always_skip: false,
             skipped: 0,
             awaiting_choice: false,
+            checking_read: None,
             excluded: 0,
             encoded: None,
             scan: None,
+            omitted_floor: None,
+            retried_height: false,
+            original_heights: false,
             floor: Some(Tile { x, y }),
             lowest: None,
             got_variables: false,
@@ -94,15 +102,17 @@ impl Export {
             // Removing a box can change the whole-room bounds and floor base.
             self.floor = Some(self.layout.origin.into());
             self.lowest = None;
+            self.original_heights = false;
         }
         self.awaiting_choice = false;
+        self.checking_read = None;
     }
 
     pub fn reading_wired(&self) -> bool {
         !self.awaiting_choice && self.floor.is_none() && self.layout.next().is_some()
     }
 
-    /// Derive counts from the active cursor. A retry or a WIRED edit-rights
+    /// Derive counts from the active cursor. A retry or a WIRED inspection
     /// choice can change the bounds or remove work halfway through a copy.
     pub fn progress(&self) -> Option<(&'static str, usize, usize)> {
         if let Some(scan) = &self.scan {
@@ -150,10 +160,31 @@ impl Export {
             return Ok(Step::Wait);
         }
         if let Some(scan) = &mut self.scan {
-            if !scan.batch(&mut height)? {
-                return Ok(Step::Wait);
+            match scan.batch(&mut height) {
+                Ok(false) => return Ok(Step::Wait),
+                Ok(true) => {
+                    self.layout.preset.floorplan =
+                        self.scan.take().map(|s| s.finish(self.layout.origin));
+                }
+                Err(ScanError::Missing(_)) if !self.retried_height => {
+                    // The failing tile stays at the cursor. Give the room one
+                    // more tick, without restarting a potentially large scan.
+                    self.retried_height = true;
+                    return Ok(Step::Wait);
+                }
+                Err(error)
+                    if self.layout.floor_count() == 0 || matches!(error, ScanError::Changed) =>
+                {
+                    return Err(error.to_string());
+                }
+                Err(error) => {
+                    // An incomplete map is unsafe to apply. Keep all furniture
+                    // and compute its base independently, like an area save.
+                    self.omitted_floor = Some(error);
+                    self.scan = None;
+                    return Ok(Step::Wait);
+                }
             }
-            self.layout.preset.floorplan = self.scan.take().map(|s| s.finish(self.layout.origin));
         }
         if self.floor.is_some() {
             // Whole-room saves already captured the floor. Use that exact
@@ -192,7 +223,14 @@ impl Export {
             if self.floor.is_some() {
                 return Ok(Step::Wait);
             }
-            let Some(z) = self.lowest else {
+            if let Some(z) = self.lowest {
+                self.layout.set_base(z);
+            } else if self.layout.area.is_none() && self.layout.floor_count() > 0 {
+                // Keep the live Z coordinates when a whole room has no
+                // readable base. Never estimate from furniture surfaces.
+                self.layout.set_base(0.);
+                self.original_heights = true;
+            } else {
                 self.floor = Some(Tile {
                     x: self.layout.origin.0,
                     y: self.layout.origin.1,
@@ -200,8 +238,7 @@ impl Export {
                 return Err(
                     "The floor plan is unavailable. Retry once the room has loaded.".into(),
                 );
-            };
-            self.layout.set_base(z);
+            }
             return Ok(Step::Wait);
         }
         let Some(next) = self.layout.next() else {

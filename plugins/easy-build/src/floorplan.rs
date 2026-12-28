@@ -3,6 +3,22 @@
 use plugins::prelude::*;
 use serde::{Deserialize, Serialize};
 
+// The live room map uses base 36, even though Rustbbo's floor editor
+// palette stops at w. The digit x is reserved for a hole, never height 33.
+pub(crate) fn level_code(z: f32) -> Option<char> {
+    if !(0.0..=35.0).contains(&z) || z.fract() != 0. {
+        return None;
+    }
+    char::from_digit(z as u32, 36).filter(|c| *c != 'x')
+}
+
+fn tile_level(c: u8) -> Option<f32> {
+    if c == b'x' || c.is_ascii_uppercase() {
+        return None;
+    }
+    (c as char).to_digit(36).map(|h| h as f32)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Floorplan {
     pub map: String,
@@ -16,6 +32,27 @@ pub(crate) struct Scan {
     total: usize,
     tiles: Vec<Tile>,
     rows: Vec<Vec<u8>>,
+}
+
+#[derive(Debug)]
+pub(crate) enum ScanError {
+    Missing(Tile),
+    Unsupported(Tile, f32),
+    Changed,
+}
+
+impl std::fmt::Display for ScanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(t) => write!(f, "Rustbbo returned no base height at ({}, {}).", t.x, t.y),
+            Self::Unsupported(t, z) => write!(
+                f,
+                "Tile ({}, {}) has height {z}. This value cannot be encoded in a room map.",
+                t.x, t.y
+            ),
+            Self::Changed => f.write_str("The floor changed. Copy the room again."),
+        }
+    }
 }
 
 impl Scan {
@@ -39,20 +76,22 @@ impl Scan {
         (self.total - self.tiles.len(), self.total)
     }
 
-    pub fn batch(&mut self, height: &mut impl FnMut(Tile) -> Option<f32>) -> Result<bool, String> {
+    pub fn batch(
+        &mut self,
+        height: &mut impl FnMut(Tile) -> Option<f32>,
+    ) -> Result<bool, ScanError> {
         for _ in 0..384 {
             let Some(&t) = self.tiles.last() else {
                 break;
             };
-            let z = height(t)
-                .filter(|z| (0.0..=32.0).contains(z) && z.fract() == 0.)
-                .ok_or("Floor height unavailable. Wait for the room to load and retry.")?;
+            let z = height(t).ok_or(ScanError::Missing(t))?;
+            let code = level_code(z).ok_or(ScanError::Unsupported(t, z))?;
             let cell = self
                 .rows
                 .get_mut(t.y as usize)
                 .and_then(|row| row.get_mut(t.x as usize))
-                .ok_or("The floor changed. Copy the room again.")?;
-            *cell = char::from_digit(z as u32, 33).unwrap() as u8;
+                .ok_or(ScanError::Changed)?;
+            *cell = code as u8;
             self.tiles.pop();
         }
         Ok(self.tiles.is_empty())
@@ -104,8 +143,8 @@ impl Floorplan {
             }
             for c in row.bytes() {
                 match c {
-                    b'0'..=b'9' | b'a'..=b'w' => floor = true,
                     b'x' => {}
+                    _ if tile_level(c).is_some() => floor = true,
                     _ => return None,
                 }
             }
@@ -121,7 +160,7 @@ impl Floorplan {
             .map
             .as_bytes()
             .get(t.y as usize * (width + 1) + t.x as usize)?;
-        (c as char).to_digit(33).map(|h| h as f32)
+        tile_level(c)
     }
 
     fn facing(&self, w: usize, t: Tile) -> Entrance {

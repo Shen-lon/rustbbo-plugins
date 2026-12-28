@@ -27,7 +27,7 @@ fn free_clicks(c: &mut Client<EasyBuild>, f: &Furni) {
 fn move_pickup_and_save_start_off_and_every_mode_toggles_back_off() {
     let a = lamp(11, 2, 2, 1.);
     let mut c = room(std::slice::from_ref(&a));
-    c.command(":easy");
+    c.command(":ezbuilder");
     for (section, tab) in [
         ("Build tools", "nav_move"),
         ("Build tools", "nav_pickup"),
@@ -55,7 +55,7 @@ fn move_pickup_and_save_start_off_and_every_mode_toggles_back_off() {
 #[test]
 fn navigation_remembers_both_pages_and_only_uses_tabs_for_categories() {
     let mut c = room(&[]);
-    c.command(":easy");
+    c.command(":ezbuilder");
     let move_view = c.open(MAIN).story();
     assert_eq!(move_view.matches("tabs \"").count(), 1, "{move_view}");
     assert!(move_view.contains("nav_pickup") && move_view.contains("on_move"));
@@ -75,15 +75,19 @@ fn navigation_remembers_both_pages_and_only_uses_tabs_for_categories() {
 }
 
 #[test]
-fn plugin_page_command_toggles_the_main_window_and_easy_keeps_it_open() {
+fn all_aliases_toggle_the_same_main_window() {
     let mut c = room(&[]);
-    c.command(":easybuild");
-    assert!(c.is_open(MAIN));
-    assert!(c.open(MAIN).shows("Multi-select"));
-    c.command(":easy");
-    assert!(c.is_open(MAIN));
-    c.command(":easybuild");
-    assert!(!c.is_open(MAIN));
+    for (open, close) in [
+        (":ez", ":easybuilder"),
+        (":easybuilder", ":ezbuilder"),
+        (":ezbuilder", ":ez"),
+    ] {
+        c.command(open);
+        assert!(c.is_open(MAIN));
+        assert!(c.open(MAIN).shows("Multi-select"));
+        c.command(close);
+        assert!(!c.is_open(MAIN));
+    }
 }
 
 #[test]
@@ -171,7 +175,7 @@ fn pickup_preview_exits_restore_visibility_without_collecting() {
                 c.wait(Duration::from_secs(3));
             }
             "Stop" => {
-                c.command(":stopbuild");
+                c.command(":abort");
             }
             "Leave" => {
                 c.happens(RoomLeft { id: 1 });
@@ -248,7 +252,7 @@ fn preview_covers_large_whole_room_and_keeps_filtered_items_visible() {
 fn pickup_survives_settings_and_room_change_without_retaining_a_selection() {
     let f = lamp(1, 4, 4, 0.);
     let mut c = room(std::slice::from_ref(&f));
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(MAIN)
         .click("nav_pickup")
         .pick("Multi-select", "Area");
@@ -264,7 +268,7 @@ fn pickup_survives_settings_and_room_change_without_retaining_a_selection() {
     pick(&mut c, &f);
     assert!(c.open(MAIN).shows("Preview pickup"));
     assert!(!c.click_tile((7, 7)).is_cancelled());
-    c.command(":presets");
+    c.open(EasyBuild::PANEL).tab("Presets").click("nav_save");
     assert!(c.open(MAIN).shows("Save selection"));
     c.open(MAIN).tab("Build tools");
     assert!(c.open(MAIN).shows("Preview pickup"));
@@ -275,7 +279,7 @@ fn pickup_survives_settings_and_room_change_without_retaining_a_selection() {
 fn switching_modes_cancels_the_corner_and_off_keeps_every_pick() {
     let f = lamp(10, 4, 4, 2.);
     let mut c = room(std::slice::from_ref(&f));
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(MAIN).pick("Multi-select", "Items");
     pick(&mut c, &f);
     c.open(MAIN).pick("Multi-select", "Area");
@@ -307,7 +311,7 @@ fn switching_modes_cancels_the_corner_and_off_keeps_every_pick() {
 fn completed_area_can_release_the_floor_click_without_losing_its_bounds() {
     let f = lamp(12, 3, 3, 1.);
     let mut c = room(std::slice::from_ref(&f));
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(MAIN).pick("Multi-select", "Area");
     c.click_tile((2, 2));
     c.click_tile((4, 4));
@@ -330,7 +334,7 @@ fn completed_area_can_release_the_floor_click_without_losing_its_bounds() {
 fn compact_view_retains_the_selection_and_never_arms_a_picker() {
     let f = lamp(10, 4, 4, 2.);
     let mut c = room(std::slice::from_ref(&f));
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(MAIN)
         .click("Expand tools")
         .click("Whole room")
@@ -350,7 +354,7 @@ fn native_selection_bar_pages_and_edits_only_the_selection() {
     let items: Vec<_> = (1..=10).map(|id| lamp(id, id, 1, 1.25)).collect();
     let mut c = room(&items);
     let tray = EasyBuild::SELECTED_ITEMS;
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(MAIN).story();
     assert!(!c.plugin().show_selection_bar());
     c.open(MAIN).click("Expand tools").click("Whole room");

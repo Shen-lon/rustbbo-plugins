@@ -146,6 +146,7 @@ impl Pose {
         live: &BTreeMap<i32, i32>,
         origin: Tile,
         base: f32,
+        floor_base: f32,
         helper: Option<&Furni>,
     ) -> Result<Self, String> {
         let mut entries = Vec::with_capacity(bindings.len());
@@ -162,7 +163,13 @@ impl Pose {
                 .with_id(id.into())
                 .filter(|f| f.id.number == id && !f.id.on_wall)
                 .ok_or_else(|| format!("Snapshot target {key} (room ID {id}) is missing."))?;
-            let entry = Entry::new(f, b, origin, base)?;
+            // Snapshot targets use the same height as their physical drop.
+            let level = if placement::floor_first(&f.class.code) {
+                floor_base
+            } else {
+                base
+            };
+            let entry = Entry::new(f, b, origin, level)?;
             if entry.original.tile != entry.staged.tile
                 && Room.floor_height(entry.staged.tile).is_none()
             {
@@ -211,7 +218,7 @@ impl Pose {
             direction: Direction::ALL[item.rotation as usize],
             height: Some(base + item.location.z),
             state: None,
-            tolerance: 0.0101,
+            tolerance: 0.0051,
         };
         let mut pose = Self::from_entries(vec![entry], helper, true)?;
         pose.exclude(Some(parking));
@@ -509,10 +516,37 @@ mod tests {
                 &BTreeMap::new(),
                 (0, 0).into(),
                 0.0,
+                0.0,
                 None
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn snapshot_keeps_floor_items_grounded_in_a_raised_paste() {
+        let mut c = plugins::testing::Client::with(crate::EasyBuild::default());
+        let mut water = item();
+        water.class.code = "bw_water_1".into();
+        let mut lamp = item();
+        lamp.id = 79.into();
+        lamp.class.code = "lamp".into();
+        c.when(|| Furniture.with_id(78.into()), Some(water));
+        c.when(|| Furniture.with_id(79.into()), Some(lamp));
+        let pose = Pose::new(
+            &[
+                json!({"furniId":1,"altitude":0}),
+                json!({"furniId":2,"altitude":25}),
+            ],
+            &BTreeMap::from([(1, 78), (2, 79)]),
+            (3, 4).into(),
+            3.5,
+            2.,
+            None,
+        )
+        .unwrap();
+        assert_eq!(pose.entries[0].staged.height, Some(2.));
+        assert_eq!(pose.entries[1].staged.height, Some(3.75));
     }
 
     #[test]
@@ -531,6 +565,7 @@ mod tests {
             &[binding],
             &BTreeMap::from([(9, 78)]),
             (3, 5).into(),
+            0.0,
             0.0,
             None,
         )
@@ -559,6 +594,7 @@ mod tests {
             &[binding],
             &BTreeMap::from([(9, 78)]),
             (3, 5).into(),
+            0.0,
             0.0,
             None,
         )
@@ -595,6 +631,7 @@ mod tests {
             &[binding],
             &BTreeMap::from([(9, 78)]),
             (0, 0).into(),
+            0.,
             0.,
             None,
         )

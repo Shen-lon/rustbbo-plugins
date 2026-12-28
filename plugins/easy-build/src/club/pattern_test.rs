@@ -114,7 +114,7 @@ fn replace_blocks(confirm_in_time: bool) {
         all.push(f);
     }
     c.when(|| Furniture.all(), all.clone());
-    c.command(":easy");
+    c.command(":ezbuilder");
     c.open(p).pick("Multi-select", "Items");
     c.happens(Click::new(
         Target::Furni(old.clone()),

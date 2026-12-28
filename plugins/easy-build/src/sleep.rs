@@ -32,6 +32,7 @@ impl EasyBuild {
             }
             return;
         }
+        self.held_nudge = None;
         self.timer.stop();
         // A picker can outlive its window. Check its actual deadline, without
         // running the job loop or restarting a timer on every window redraw.
@@ -77,6 +78,7 @@ impl EasyBuild {
 
     fn run_step(&mut self) {
         if self.needs_steps() {
+            self.repeat_nudge();
             self.advance();
         }
         self.sync_timers();

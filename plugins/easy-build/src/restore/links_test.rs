@@ -319,7 +319,7 @@ fn copy_outside_creator_then_paste_across_rooms_sends_one_notice_and_the_live_fi
             .count(),
         1
     );
-    assert!(!c.is_open(EasyBuild::PASTE_ISSUE));
+    assert!(!c.is_open(EasyBuild::PANEL));
     assert!(matches!(recipe.steps[run.cursor], Op::Place(_)));
     run.live.insert(p.furni[0].id, 999);
     run.cursor += 1;

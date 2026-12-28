@@ -443,7 +443,7 @@ impl Mover {
             Mode::Axis(0, ..) => "Moving along X. Click a tile to set the preview.",
             Mode::Axis(1, ..) => "Moving along Y. Click a tile to set the preview.",
             Mode::Axis(..) => "Move up or down the room. Click to set Z.",
-            _ => "Click a tile or use the arrow keys.",
+            _ => "Click a tile or use your Move shortcuts.",
         })
         .small();
         if ui

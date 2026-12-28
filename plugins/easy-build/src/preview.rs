@@ -27,8 +27,26 @@ pub struct Ghosts {
 struct Shown {
     origin: Tile,
     floor: f32,
+    lift: f32,
     flat: bool,
     handles: Handles,
+}
+
+pub(crate) fn height(item: &Place, floor: f32, lift: f32) -> f32 {
+    let base = if crate::placement::floor_first(&item.class_name) {
+        floor
+    } else {
+        floor + lift
+    };
+    base + item.location.z
+}
+
+#[derive(Default)]
+pub(crate) struct Elevation<'a> {
+    pub floor: Option<f32>,
+    pub lift: f32,
+    pub flat: bool,
+    pub blocked: &'a [usize],
 }
 
 struct FloorScan {
@@ -83,16 +101,23 @@ impl Ghosts {
         origin: Tile,
         preset: &Preset,
         cart: &Cart,
-        pinned: Option<f32>,
-        flat: bool,
+        elevation: Elevation<'_>,
         style: Style,
     ) {
         // Reuse a completed terrain scan when the user just moves the
         // opacity slider. Identical frames leave native animations running.
         let previous = self.shown.as_ref().filter(|s| s.origin == origin);
-        let floor = pinned.or_else(|| previous.map(|s| s.floor));
+        let Elevation {
+            floor,
+            lift,
+            flat,
+            blocked,
+        } = elevation;
+        let floor = floor.or_else(|| previous.map(|s| s.floor));
         if let Some(old) = previous
             && old.flat == flat
+            && old.lift == lift
+            && old.handles.blocked() == blocked
             && floor == Some(old.floor)
         {
             self.repaint(style);
@@ -158,28 +183,25 @@ impl Ghosts {
             if let Some(&color) = colors.get(&item.id) {
                 ghost = ghost.tint(color);
             }
-            if !flat {
-                ghost = ghost.height(base + item.location.z);
+            if !flat || crate::placement::floor_first(&item.class_name) {
+                ghost = ghost.height(height(item, base, lift));
             }
             ghosts.push(ghost);
         }
         let mut handles = self.shown.take().map(|old| old.handles).unwrap_or_default();
-        handles.update(ghosts, style);
+        handles.update(ghosts, style, blocked);
         self.shown = Some(Shown {
             origin,
             floor: base,
+            lift,
             flat,
             handles,
         });
     }
 
-    pub fn at(&self) -> Option<Tile> {
-        self.shown.as_ref().map(|s| s.origin)
-    }
-
-    pub fn base(&self, origin: Tile) -> Option<f32> {
+    pub fn base(&self, origin: Tile) -> Option<(f32, f32)> {
         let s = self.shown.as_ref()?;
-        (s.origin == origin && !s.flat && s.handles.visible()).then_some(s.floor)
+        (s.origin == origin && !s.flat && s.handles.visible()).then_some((s.floor, s.lift))
     }
 }
 
@@ -195,40 +217,4 @@ pub fn tile(x: &str, y: &str) -> Result<Tile, String> {
         (Some(x), Some(y)) => Ok(Tile { x, y }),
         _ => Err("Enter whole numbers for X and Y, starting at 0.".into()),
     }
-}
-
-/// Plugin filenames cannot contain whitespace, commas or parentheses.
-pub fn command(words: &str) -> Result<(&str, Option<Tile>), String> {
-    let usage = "Use :paste my-room 4 3 or :paste 4 3.";
-    let words = words.trim();
-    if words.is_empty() {
-        return Ok(("", None));
-    }
-    let (name, args) = if let Some((name, args)) = words.split_once('(') {
-        (name.trim(), args.strip_suffix(')').ok_or(usage)?.trim())
-    } else {
-        let mut parts = words.split_whitespace();
-        let first = parts.next().unwrap();
-        let rest = words[first.len()..].trim();
-        if first.contains(',')
-            || (!rest.is_empty() && first.parse::<i32>().is_ok() && parts.count() == 1)
-        {
-            ("", words)
-        } else if rest.is_empty() {
-            return Ok((first, None));
-        } else {
-            (first, rest)
-        }
-    };
-    let coords = if let Some((x, y)) = args.split_once(',') {
-        tile(x, y)?
-    } else {
-        let mut parts = args.split_whitespace();
-        let coords = tile(parts.next().ok_or(usage)?, parts.next().ok_or(usage)?)?;
-        if parts.next().is_some() {
-            return Err(usage.into());
-        }
-        coords
-    };
-    Ok((name, Some(coords)))
 }

@@ -35,6 +35,7 @@ impl Import {
             }
             let (w, h) = placement::oriented(size, f.rotation);
             let loc = &f.location;
+            let z = preview::height(f, self.base, self.adjust.lift());
             for x in 0..w {
                 for y in 0..h {
                     let tile = Tile::from((origin.x + loc.x + x, origin.y + loc.y + y));
@@ -48,7 +49,7 @@ impl Import {
                         })
                         || !Room
                             .height(tile)
-                            .is_some_and(|height| placement::at_height(height, self.base + loc.z))
+                            .is_some_and(|height| placement::same_level(height, z))
                     {
                         return false;
                     }

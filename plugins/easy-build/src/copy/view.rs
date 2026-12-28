@@ -5,7 +5,6 @@ use crate::{errors, progress::Progress};
 impl EasyBuild {
     pub(crate) fn name_view(&mut self, ui: &mut Ui) {
         let Some(request) = &mut self.save_request else {
-            Self::PRESET_NAME.close();
             return;
         };
         let scope = match (&request.selection, request.area) {
@@ -13,7 +12,8 @@ impl EasyBuild {
             (_, Some(area)) => area.label(),
             _ => "Whole room".to_owned(),
         };
-        ui.title(scope);
+        ui.title("Save preset");
+        ui.text(scope).bold();
         ui.input("Preset name", &mut request.name)
             .placeholder("Optional")
             .longest(44);
@@ -27,11 +27,9 @@ impl EasyBuild {
         ui.row(|ui| {
             if ui.button("Save").clicked() {
                 let request = self.save_request.take().unwrap();
-                Self::PRESET_NAME.close();
                 if let Err(why) = self.confirm_save(request) {
                     self.notice(why);
                 }
-                Self::PANEL.open();
             } else if ui.button("Cancel").clicked() {
                 self.cancel_save_request();
             }
@@ -93,8 +91,8 @@ impl EasyBuild {
         }
         if let Some(job) = self.job.as_mut() {
             if job.awaiting_choice {
-                ui.title("WIRED editing rights needed");
-                ui.text("You can't copy WIRED settings in this room.");
+                ui.title("WIRED inspection required");
+                ui.text("Ask for read access to copy WIRED settings.");
                 let other = job.layout.floor_count() - job.layout.wired_items;
                 ui.text("Save anyway keeps each WIRED box's position, height and rotation.")
                     .small();

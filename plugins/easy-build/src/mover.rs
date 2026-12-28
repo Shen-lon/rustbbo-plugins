@@ -5,7 +5,7 @@ mod array;
 mod editing;
 mod replace;
 pub(crate) use editing::Replacement;
-mod axes;
+pub(crate) mod axes;
 use crate::{club::Club, supply::Options};
 use acquire::Pending;
 mod classes;
@@ -44,10 +44,7 @@ const fn selection_paint(color: Color) -> Paint {
 const SELECTED: Paint = selection_paint(CYAN);
 const PATTERN: Paint = selection_paint(Color::rgb(121, 255, 158));
 
-// At 0.01 steps the old and new stack heights must be distinguishable.
-fn same_level(a: f32, b: f32) -> bool {
-    (a - b).abs() <= 0.0051
-}
+use crate::placement::same_level;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mode {
@@ -160,21 +157,6 @@ impl Mover {
             self.style.limit()
         } else {
             0
-        }
-    }
-
-    pub fn open(&mut self, quick: bool) {
-        // Reopening the window must not lose a selection or an active preview.
-        if self.running() || self.mode.preview() || !self.candidates.is_empty() {
-            return;
-        }
-        if quick {
-            self.quick(Quick::Item);
-        } else if self.quick || self.mode == Mode::Idle {
-            self.quick = false;
-            self.mode = Mode::Ready;
-            self.message.clear();
-            self.seen = Some(Clock.open_for());
         }
     }
 
@@ -520,11 +502,11 @@ impl Mover {
             }
             Mode::Axis(i, start, initial) => {
                 let t = axes::floor_point(t);
-                let (dx, dy) = (t.x - start.x, t.y - start.y);
+                let delta = axes::distance(i, start, t);
                 match i {
-                    0 => self.offset.x = initial.x + dx,
-                    1 => self.offset.y = initial.y + dy,
-                    _ => self.offset.cm = (initial.cm - 50 * (dx + dy)).clamp(-8000, 8000),
+                    0 => self.offset.x = initial.x + delta,
+                    1 => self.offset.y = initial.y + delta,
+                    _ => self.offset.cm = (initial.cm + delta).clamp(-8000, 8000),
                 }
             }
             _ => {}

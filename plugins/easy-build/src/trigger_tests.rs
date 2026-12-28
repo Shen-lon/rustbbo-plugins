@@ -40,10 +40,10 @@ fn existing_trigger_on_effect_destination_blocks_confirmation_without_moving_it(
     c.wait(TICK);
     let panel = c.open(EasyBuild::PANEL).story();
     assert!(panel.contains("Existing trigger 9123"), "{panel}");
-    assert!(c.is_open(EasyBuild::PASTE_ISSUE));
-    assert!(c.open(EasyBuild::PASTE_ISSUE).shows("Trigger area blocked"));
-    c.open(EasyBuild::PASTE_ISSUE).click("Retry");
-    assert!(c.is_open(EasyBuild::PASTE_ISSUE));
+    assert!(c.is_open(EasyBuild::PANEL));
+    assert!(c.open(EasyBuild::PANEL).shows("Trigger area blocked"));
+    c.open(EasyBuild::PANEL).click("Retry");
+    assert!(c.is_open(EasyBuild::PANEL));
     assert_eq!(moves(&c), 0);
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
 }
@@ -413,7 +413,7 @@ fn skipping_a_failed_save_finishes_with_triggers_still_parked() {
         error.write(("invalid_furni_source_count", 0_i32));
         c.happens(error);
         c.wait(TICK);
-        assert!(c.is_open(EasyBuild::PASTE_ISSUE));
+        assert!(c.is_open(EasyBuild::PANEL));
         {
             let panel = c.open(EasyBuild::PANEL).story();
             assert!(
@@ -465,9 +465,9 @@ fn foreign_item_on_trigger_tile_pauses_release_without_repeating_the_saves() {
     parked.pop();
     stack(&mut c, &parked);
     c.happens(FurniRemoved { furni: extra });
-    assert!(c.is_open(EasyBuild::PASTE_ISSUE));
-    assert!(c.open(EasyBuild::PASTE_ISSUE).shows("Trigger move failed"));
-    c.open(EasyBuild::PASTE_ISSUE).click("Retry");
+    assert!(c.is_open(EasyBuild::PANEL));
+    assert!(c.open(EasyBuild::PANEL).shows("Trigger move failed"));
+    c.open(EasyBuild::PANEL).click("Retry");
     c.wait(TICK);
     assert_eq!(moves(&c), 1);
     for update in ["UpdateAction", "UpdateTrigger"] {
@@ -658,16 +658,16 @@ fn failed_trigger_drop_opens_a_review_and_cannot_repeat_the_drop() {
     c.open(EasyBuild::PANEL).toggle("Always skip errors");
     c.close(EasyBuild::PANEL);
     c.wait(Duration::from_secs(30));
-    assert!(c.is_open(EasyBuild::PASTE_ISSUE));
-    let dialog = c.open(EasyBuild::PASTE_ISSUE).story();
+    assert!(c.is_open(EasyBuild::PANEL));
+    let dialog = c.open(EasyBuild::PANEL).story();
     assert!(
         dialog.contains("Trigger placement failed")
             && dialog.contains("Retry")
             && dialog.contains(CLICK),
         "{dialog}"
     );
-    c.open(EasyBuild::PASTE_ISSUE).click("Retry");
-    assert!(!c.is_open(EasyBuild::PASTE_ISSUE));
+    c.open(EasyBuild::PANEL).click("Retry");
+    assert!(!c.open(EasyBuild::PANEL).shows("Paste paused"));
     c.wait(TICK);
     assert_eq!(
         c.done().iter().filter(|s| s.contains("place_at")).count(),

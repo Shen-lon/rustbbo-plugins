@@ -4,7 +4,6 @@ use plugins::prelude::*;
 
 pub struct Library {
     pub keep_links: bool,
-    pub requested: Option<Tile>,
     files: Option<Vec<String>>,
     pending_delete: Option<String>,
     query: String,
@@ -14,7 +13,6 @@ impl Default for Library {
     fn default() -> Self {
         Self {
             keep_links: true,
-            requested: None,
             files: None,
             pending_delete: None,
             query: String::new(),
@@ -106,9 +104,6 @@ impl Library {
             return self.confirm_delete(ui, file);
         }
         let mut selected = None;
-        if let Some(tile) = self.requested {
-            ui.text(format!("Paste at ({}, {})", tile.x, tile.y)).bold();
-        }
         ui.row(|ui| {
             if !latest.is_empty() {
                 let name = if last.is_empty() { "Last copy" } else { last };
@@ -118,7 +113,7 @@ impl Library {
             }
             if ui
                 .button("From clipboard")
-                .tip("Preview copied JSON")
+                .tip("Copy the contents of a G-Preset JSON file, then click here to preview.")
                 .clicked()
             {
                 selected = Some(clipboard());
@@ -180,8 +175,11 @@ impl Library {
             });
         }
         ui.separator();
-        ui.toggle("Keep outside links", &mut self.keep_links)
-            .tip("Keep WIRED links to furniture outside the copy in the same room.");
+        ui.toggle("Keep outside links", &mut self.keep_links);
+        ui.text("Keeps WIRED linked to furni outside the preset.")
+            .small();
+        ui.text("*Applicable if you export and import in the same room.")
+            .small();
         selected.map(Action::Preview)
     }
 }
