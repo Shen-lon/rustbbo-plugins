@@ -1,6 +1,6 @@
 //! The same class filter applies to individual clicks, stacks and areas.
 //! Keep previously picked pieces so editing a name is reversible.
-use super::{HIGHLIGHT_LIMIT, LIMIT, Mode, Mover, SELECTED, Selection};
+use super::{HIGHLIGHT_LIMIT, Mode, Mover, PAINT_LIMIT, SELECTED, Selection};
 use crate::filter::ClassFilter;
 use plugins::prelude::*;
 
@@ -34,8 +34,7 @@ impl Mover {
         } else {
             filter.for_move
         });
-        let capped = !self.copying() && !self.edit.whole;
-        let mut next: Selection = self
+        let next: Selection = self
             .candidates
             .values()
             .filter(|f| {
@@ -46,16 +45,9 @@ impl Mover {
                         self.edit.height.allows(f.height)
                     }
             })
-            .take(if capped { LIMIT + 1 } else { usize::MAX })
             .map(|f| (f.id, f.clone()))
             .collect();
         self.message.clear();
-        // Do not silently operate on a truncated selection.
-        if capped && next.len() > LIMIT {
-            next.clear();
-            self.message =
-                format!("Select up to {LIMIT} items. Narrow the filter or return to Save.");
-        }
         self.highlight(
             next.keys()
                 .take(HIGHLIGHT_LIMIT)
@@ -99,24 +91,20 @@ impl Mover {
             self.message = "No furniture here matches the filters.".into();
             return;
         }
-        let added = matching
-            .filter(|f| !self.selected.contains_key(&f.id))
-            .count();
-        if !self.copying()
-            && !self.edit.whole
-            && self.selected.len() + self.edit.walls.len() + added > LIMIT
-        {
-            self.message = format!("Select up to {LIMIT} pieces. Try filtering by class.");
-            return;
-        }
+        let remove = matching.all(|f| self.selected.contains_key(&f.id));
         self.rectangle = None;
         // A single visible click cannot affect another item's membership.
-        // Fall back to the full pass at the paint cap or after an oversized copy.
-        if floor.len() == 1 && self.selected.len() < LIMIT && self.candidates.len() <= LIMIT {
+        // Group paint needs to be recomputed if its membership changes.
+        if floor.len() == 1
+            && self.candidates.len() < PAINT_LIMIT
+            && !self.pending_filter
+            && !self.pending_paint
+            && self.grouped_rules.is_none()
+        {
             let f = floor.into_iter().next().unwrap();
             let id = f.id;
             self.message.clear();
-            if added == 0 {
+            if remove {
                 self.candidates.remove(&id);
                 self.selected.remove(&id);
                 if self.paints.remove(&id).is_some() {
@@ -130,7 +118,7 @@ impl Mover {
             return;
         }
         for f in floor {
-            if added == 0 {
+            if remove {
                 self.candidates.remove(&f.id);
             } else {
                 self.candidates.insert(f.id, f);

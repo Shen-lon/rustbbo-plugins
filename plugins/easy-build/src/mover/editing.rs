@@ -20,7 +20,6 @@ pub(super) enum Menu {
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) height: Height,
-    pub(super) whole: bool,
     pub(super) menu: Menu,
     pub(super) draft: super::replace::Draft,
     pub(super) array: super::array::Draft,
@@ -35,7 +34,6 @@ impl Editor {
     pub(super) fn leave_menu(&mut self) {
         self.menu = Menu::Closed;
         self.draft.stop();
-        self.whole = false;
         self.walls.clear();
     }
 }
@@ -45,15 +43,42 @@ pub(crate) struct Replacement {
     pub bytes: Vec<u8>,
     pub room: i32,
     pub originals: Vec<Furni>,
+    // Keep the original order for multi-piece patterns even after an early pickup.
+    pub picked_early: std::collections::BTreeSet<FurniId>,
+    pub(super) pending_pickup: Option<(FurniId, Duration)>,
 }
 
 impl Replacement {
+    pub fn remaining(&self) -> usize {
+        self.originals.len() - self.picked_early.len()
+    }
+
+    pub fn floor_error(code: &str, at: Tile) -> String {
+        format!(
+            "Cannot replace with {code} at ({}, {}). This item needs empty, level floor. Clear the space and place it separately.",
+            at.x, at.y
+        )
+    }
+
+    pub(crate) fn matches_original(&self, f: &Furni, now: Option<&Furni>) -> bool {
+        if self.picked_early.contains(&f.id) {
+            now.is_none()
+        } else {
+            now.is_some_and(|item| same_for_pickup(f, item))
+        }
+    }
+
     pub fn unchanged(&self) -> bool {
         if self.originals.len() <= 200 {
-            return self.originals.iter().all(|f| f.now().as_ref() == Some(f));
+            return self
+                .originals
+                .iter()
+                .all(|f| self.matches_original(f, f.now().as_ref()));
         }
         let live: Selection = Furniture.all().into_iter().map(|f| (f.id, f)).collect();
-        self.originals.iter().all(|f| live.get(&f.id) == Some(f))
+        self.originals
+            .iter()
+            .all(|f| self.matches_original(f, live.get(&f.id)))
     }
 }
 
@@ -135,7 +160,6 @@ impl Mover {
     }
 
     pub(super) fn whole_selection(&mut self, filter: &ClassFilter) {
-        self.edit.whole = true;
         self.candidates = Furniture
             .all()
             .into_iter()
@@ -164,19 +188,6 @@ impl Mover {
             vec![f.clone()]
         };
         let remove = items.iter().all(|i| self.edit.walls.contains_key(&i.id));
-        if !remove
-            && !self.edit.whole
-            && self.edit.walls.len()
-                + self.selected.len()
-                + items
-                    .iter()
-                    .filter(|i| !self.edit.walls.contains_key(&i.id))
-                    .count()
-                > LIMIT
-        {
-            self.message = format!("Select up to {LIMIT} pieces. Try filtering by class.");
-            return;
-        }
         for item in items {
             if remove {
                 self.candidates.remove(&item.id);
@@ -203,9 +214,8 @@ impl Mover {
     }
 
     fn height_preview(&mut self, cm: i32, flat: bool) {
-        if self.selected.len() > LIMIT || plan::needs_bare_floor(&self.selected) {
-            self.message =
-                "Select up to 300 pieces and exclude items that require bare floor.".into();
+        if plan::needs_bare_floor(&self.selected) {
+            self.message = "Exclude items that require bare floor.".into();
             return;
         }
         self.edit.menu = Menu::Closed;

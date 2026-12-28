@@ -437,7 +437,7 @@ impl Import {
         }
     }
 
-    pub fn tick(&mut self, club: &mut Club, style: Style) {
+    pub fn tick(&mut self, club: &mut Club, style: Style, details: &crate::preset::Details) {
         if let Some(deadline) = self.floor_wait {
             self.wait_for_floor(deadline);
             return;
@@ -467,6 +467,11 @@ impl Import {
             }
             self.track_handle();
         }
+        if self.replacement.is_some()
+            && let Some(run) = &mut self.run
+        {
+            run.check_replacement_state(&self.recipe, &mut self.preset, details);
+        }
         if let Err(why) = self.step(club) {
             match self.stage {
                 Stage::Check if self.using_saved_position() => {
@@ -493,7 +498,11 @@ impl Import {
                             return;
                         }
                     }
-                    Chat.notice(format!("Paste paused. {why}"));
+                    if self.replacement.is_some() {
+                        Chat.notice(format!("Replace paused. {why}"));
+                    } else {
+                        Chat.notice(format!("Paste paused. {why}"));
+                    }
                 }
                 Stage::Drop => {
                     if self.stopping_drop && !self.temporary {
@@ -503,11 +512,8 @@ impl Import {
                         self.finish(true);
                         self.message.push_str(&format!(" {why}"));
                     } else {
-                        self.message = if self.dropping.take().is_some_and(|t| t.sent()) {
-                            "Placement wasn't confirmed. Check the room first.".into()
-                        } else {
-                            why
-                        };
+                        self.dropping = None;
+                        self.message = why;
                     }
                 }
                 _ => {

@@ -526,12 +526,12 @@ mod tests {
     #[test]
     fn snapshot_keeps_floor_items_grounded_in_a_raised_paste() {
         let mut c = plugins::testing::Client::with(crate::EasyBuild::default());
-        let mut water = item();
-        water.class.code = "bw_water_1".into();
+        let mut roller = item();
+        roller.class.code = "hc_rllr".into();
         let mut lamp = item();
         lamp.id = 79.into();
         lamp.class.code = "lamp".into();
-        c.when(|| Furniture.with_id(78.into()), Some(water));
+        c.when(|| Furniture.with_id(78.into()), Some(roller));
         c.when(|| Furniture.with_id(79.into()), Some(lamp));
         let pose = Pose::new(
             &[

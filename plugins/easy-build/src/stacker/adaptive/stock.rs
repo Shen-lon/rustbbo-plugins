@@ -85,7 +85,12 @@ impl Kit {
                 }))
         {
             for (name, offer) in &self.offers {
-                stock.insert(name.clone(), Supply::Club(offer.clone()));
+                // A cached warehouse offer alone says nothing about whether
+                // this room can borrow one now. Apply the source preference
+                // only after checking the live client's lending rules.
+                if Inventory.is_lent(name) {
+                    stock.insert(name.clone(), Supply::Club(offer.clone()));
+                }
             }
         }
         // Reading Inventory.furni() copies the full inventory across the
@@ -131,6 +136,8 @@ impl Kit {
                 if self.options.source == Source::PreferClub {
                     let reason = if self.loans == 0 {
                         "No free BC loan"
+                    } else if self.offers.contains_key(choice.code) {
+                        "BC stack tile unavailable here"
                     } else {
                         "No verified BC offer"
                     };

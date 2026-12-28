@@ -644,7 +644,8 @@ fn area_without_a_name_replaces_last_copy_but_never_creates_a_file() {
         .tab("Presets")
         .click("nav_library")
         .click("Last copy");
-    c.wait(Duration::from_secs(3));
+    // No BC response in this room. Allow time for inventory fallback.
+    c.wait(Duration::from_secs(8));
     assert!(c.open(panel).shows("1 tile, 1 item"));
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
 }

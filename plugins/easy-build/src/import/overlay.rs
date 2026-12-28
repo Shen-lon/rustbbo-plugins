@@ -44,6 +44,11 @@ impl Import {
             self.clear_ghosts();
             return;
         }
+        if self.stage == Stage::Ready
+            && let Some(origin) = self.anchor
+        {
+            self.check_ground(info, origin);
+        }
         let Some(job) = &self.replacement else { return };
         let origin = job.origin;
         let bounds = self.replacement_bounds.unwrap_or_else(|| {
@@ -78,6 +83,7 @@ impl Import {
             &self.cart,
             preview::Elevation {
                 floor: Some(0.),
+                blocked: &self.ground.blocked,
                 ..Default::default()
             },
             style,

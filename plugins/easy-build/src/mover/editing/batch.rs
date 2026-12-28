@@ -53,7 +53,10 @@ impl Batch {
             return self.advance();
         }
         let f = current
-            .filter(|f| f == original)
+            .filter(|f| match self.action {
+                Action::Pickup => same_for_pickup(original, f),
+                Action::Set(..) => f == original,
+            })
             .ok_or("A selected item changed. Select again.")?;
         if Me.about().is_none_or(|me| {
             f.owner_id != me.id && !(info.is_mine() && placement::club_id(f.id.number))
@@ -69,7 +72,7 @@ impl Batch {
             if pieces.is_empty()
                 || pieces
                     .iter()
-                    .any(|piece| piece.now().as_ref() != Some(piece))
+                    .any(|piece| piece.now().is_none_or(|now| !same_for_pickup(piece, &now)))
             {
                 return Err(format!(
                     "Replacement changed. Kept original #{}.",
@@ -121,6 +124,48 @@ impl Replacement {
     pub(crate) fn check_pickup(&self) -> Result<(), String> {
         check_ownership(self.room, &self.originals)
     }
+
+    // Only the confirmed "Replace & pick up originals" path calls this.
+    // The recipe can reorder drops. Use the preset index, not the step number.
+    pub(crate) fn ready_for_drop(&mut self, index: usize, total: usize) -> Result<bool, String> {
+        if self.originals.is_empty() || total == 0 || !total.is_multiple_of(self.originals.len()) {
+            return Err("Missing replacement group.".into());
+        }
+        let original = self
+            .originals
+            .get(index / (total / self.originals.len()))
+            .ok_or("Missing replacement group.")?;
+        if !placement::floor_first(&original.class.code) || self.picked_early.contains(&original.id)
+        {
+            return Ok(true);
+        }
+        let current = original.now();
+        if let Some((id, until)) = self.pending_pickup {
+            if id != original.id {
+                return Err("Originals changed. Select again.".into());
+            }
+            if current.is_none() {
+                self.picked_early.insert(id);
+                self.pending_pickup = None;
+                return Ok(true);
+            }
+            if Clock.open_for() >= until {
+                // Retry observes the original again. It never repeats a pickup.
+                return Err(format!(
+                    "Pickup of {} #{} was not confirmed. Check the original before retrying.",
+                    original.class.code, id.number
+                ));
+            }
+            return Ok(false);
+        }
+        if !self.matches_original(original, current.as_ref()) {
+            return Err("Originals changed. Select again.".into());
+        }
+        check_ownership(self.room, std::slice::from_ref(original))?;
+        original.pick_up();
+        self.pending_pickup = Some((original.id, Clock.open_for() + Duration::from_secs(8)));
+        Ok(false)
+    }
 }
 
 impl Mover {
@@ -146,19 +191,26 @@ impl Mover {
         if self.running() || job.originals.is_empty() {
             return Err("Finish the current operation before pickup.".into());
         }
-        if job
+        let remaining: Vec<_> = job
             .originals
+            .iter()
+            .filter(|f| !job.picked_early.contains(&f.id))
+            .cloned()
+            .collect();
+        if remaining.is_empty() {
+            Chat.notice(format!(
+                "Replaced and picked up {}.",
+                crate::count(job.originals.len(), "original")
+            ));
+            return Ok(());
+        }
+        if remaining
             .iter()
             .any(|f| groups.get(&f.id).is_none_or(Vec::is_empty))
         {
             return Err("Missing replacement group.".into());
         }
-        self.begin_batch(
-            job.room,
-            job.originals.clone(),
-            Action::Pickup,
-            Some(groups),
-        );
+        self.begin_batch(job.room, remaining, Action::Pickup, Some(groups));
         Ok(())
     }
     fn begin_batch(

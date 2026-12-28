@@ -152,6 +152,9 @@ pub(crate) struct Run {
     live: Ids,
     // Reverse membership for duplicate confirmations and room removal events.
     confirmed: BTreeSet<i32>,
+    // A piece moved from elsewhere in the room is not a new placement.
+    // Share one ID snapshot across the batch, including any sample pieces.
+    prior_floor: Option<BTreeSet<i32>>,
     variables: Variables,
     configured_addons: Ids,
     task: Task,
@@ -247,6 +250,7 @@ impl Run {
             colors: Default::default(),
             live: Ids::new(),
             confirmed: BTreeSet::new(),
+            prior_floor: None,
             variables: Variables::new(),
             configured_addons: Ids::new(),
             task: Task::Idle,
@@ -266,8 +270,18 @@ impl Run {
 
     pub fn added(&mut self, f: &Furni) {
         self.moved(f);
-        if let Task::Place(task) = &mut self.task {
+        let Some(prior) = &mut self.prior_floor else {
+            return;
+        };
+        if f.id.on_wall || prior.contains(&f.id.number) {
+            return;
+        }
+        if let Task::Place(task) = &mut self.task
+            && task.sent()
+        {
             task.added(f)
+        } else {
+            prior.insert(f.id.number);
         }
     }
     pub fn moved(&mut self, f: &Furni) {
@@ -289,6 +303,11 @@ impl Run {
         }
     }
     pub fn removed(&mut self, f: &Furni) {
+        if !f.id.on_wall
+            && let Some(prior) = &mut self.prior_floor
+        {
+            prior.remove(&f.id.number);
+        }
         if !self.stopping && !f.id.on_wall && self.confirmed.contains(&f.id.number) {
             self.lost_item = true;
             self.paused = Some(format!(
@@ -427,13 +446,46 @@ impl Run {
         }
         summary
     }
+    pub(crate) fn next_drop(&self, recipe: &Recipe) -> Option<usize> {
+        if !self.stopping
+            && self.paused.is_none()
+            && matches!(self.task, Task::Idle)
+            && let Some(Op::Place(i)) = recipe.steps.get(self.cursor)
+        {
+            Some(*i)
+        } else {
+            None
+        }
+    }
+
+    // The sample's room metadata can be missing if the plugin started after
+    // entry. ObjectAdd carries the actual new item's policy. Clear only its
+    // state target, including the state check before collecting originals.
+    pub fn check_replacement_state(
+        &mut self,
+        recipe: &Recipe,
+        preset: &mut Preset,
+        details: &crate::preset::Details,
+    ) {
+        if let (Task::Place(drop), Some(Op::Place(i))) =
+            (&mut self.task, recipe.steps.get(self.cursor))
+            && preset.furni[*i].state.is_some()
+            && let Some(id) = drop.live()
+            && details.get(&id).is_some_and(|d| !d.allows_use())
+        {
+            drop.keep_placed_state();
+            preset.furni[*i].state = None;
+        }
+    }
+
     /// Replace writes a contiguous group of pattern pieces per original.
     /// Use the confirmed live IDs, never a class or tile search, for pickup.
     pub fn verified_replacements(
         &self,
         p: &Preset,
-        originals: &[Furni],
+        job: &crate::mover::Replacement,
     ) -> Option<BTreeMap<FurniId, Vec<Furni>>> {
+        let originals = &job.originals;
         if originals.is_empty()
             || p.furni.is_empty()
             || !(p.furni.len().is_multiple_of(originals.len())
@@ -451,7 +503,7 @@ impl Run {
         // Removing the originals from this map prevents an old ID from
         // ever counting as the new item, even for same-type replacements.
         for old in originals {
-            if live.remove(&old.id.number).as_ref() != Some(old) {
+            if !job.matches_original(old, live.remove(&old.id.number).as_ref()) {
                 return None;
             }
         }
@@ -737,13 +789,29 @@ impl Run {
         match (&mut self.task, op) {
             (Task::Place(t), Op::Place(i)) => {
                 let f = &p.furni[i];
+                // Run::new is also used to preview the order without a room.
+                // Read the initial IDs only when the first placement starts.
+                let prior = self.prior_floor.get_or_insert_with(|| {
+                    Furniture
+                        .all()
+                        .into_iter()
+                        .filter(|f| !f.id.on_wall)
+                        .map(|f| f.id.number)
+                        .collect()
+                });
                 // At the end, pick up a shared tool directly. Its home may
                 // now hold the smaller spare. Still restore before WIRED.
                 let more = !self.stopping
                     && (matches!(next, Some(Op::Place(j)) if self.multiple_spares || !placement::saved_stack(&p.furni[*j]))
                         || (next.is_none() && self.multiple_spares));
                 let Some(id) = t
-                    .batch_step(now, more, self.staging.as_ref(), Some(&self.terrain))
+                    .batch_step(
+                        now,
+                        more,
+                        self.staging.as_ref(),
+                        Some(&self.terrain),
+                        Some(prior),
+                    )
                     .map_err(|why| {
                         self.skippable = !f.is_trigger() || !t.sent();
                         format!("{}. {why}", t.status())
@@ -773,6 +841,7 @@ impl Run {
                 self.skippable = false;
                 self.live.insert(f.id, id);
                 self.confirmed.insert(id);
+                prior.insert(id);
                 if f.is_trigger() {
                     self.staging
                         .as_mut()

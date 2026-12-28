@@ -140,6 +140,7 @@ fn candle_timeout_releases_only_the_idle_spare_and_can_borrow_it_again() {
     };
     kit.tiles.insert(active.class.code.clone(), active.clone());
     kit.tiles.insert(idle.class.code.clone(), idle.clone());
+    c.builders_lend(four);
     kit.offers.insert(
         four.into(),
         crate::club::Offer {
@@ -189,7 +190,14 @@ fn candle_timeout_releases_only_the_idle_spare_and_can_borrow_it_again() {
     );
     kit.poll(false).unwrap();
     assert!(c.did(|| {
-        Outgoing::BuildersClubPlaceRoomItem.send((8i32, 23863i32, "", 1i32, 1i32, 0i32, false))
+        Inventory.place_lent_at(
+            four,
+            (1, 1),
+            FurniLook {
+                direction: Some(Direction::North),
+                ..Default::default()
+            },
+        )
     }));
     assert_eq!(kit.loans, 0);
     assert!(!c.did(|| Furniture.pick_up(active.id)));
@@ -243,6 +251,7 @@ fn third_size_reuses_the_parked_loan_and_exact_drop_point() {
         ..Default::default()
     };
     kit.tiles.insert(parked.class.code.clone(), parked.clone());
+    c.builders_lend(one);
     kit.offers.insert(
         one.into(),
         crate::club::Offer {
@@ -265,17 +274,22 @@ fn third_size_reuses_the_parked_loan_and_exact_drop_point() {
     kit.poll(false).unwrap();
     assert!(c.did(|| Furniture.pick_up(parked.id)));
     assert!(!c.did(|| Furniture.pick_up(big.id)));
-    assert!(
-        !c.done()
-            .iter()
-            .any(|a| a.contains("PlaceRoomItem") || a.contains("place_at"))
-    );
+    assert!(!c.done().iter().any(|a| a.contains("PlaceRoomItem")
+        || a.contains("place_lent_at")
+        || a.contains("place_at")));
     c.when(|| Furniture.with_id(parked.id), None);
     c.when(|| Furniture.all(), vec![]);
     kit.poll(false).unwrap();
     kit.poll(false).unwrap();
     assert!(c.did(|| {
-        Outgoing::BuildersClubPlaceRoomItem.send((8i32, 51i32, "", 1i32, 1i32, 0i32, false))
+        Inventory.place_lent_at(
+            one,
+            (1, 1),
+            FurniLook {
+                direction: Some(Direction::North),
+                ..Default::default()
+            },
+        )
     }));
     assert!(!c.did(|| Inventory.place_at(-1, at)));
     assert_eq!(kit.loans, 0);

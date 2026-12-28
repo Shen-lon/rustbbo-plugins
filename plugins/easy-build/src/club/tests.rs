@@ -538,6 +538,7 @@ fn stock_fixture(
     let mut preset = Preset::default();
     let mut inventory = Vec::new();
     for (index, &code) in codes.iter().enumerate() {
+        client.builders_lend(code);
         let id = index as i32 + 1;
         let class = FurniClass {
             code: code.into(),
@@ -572,6 +573,40 @@ fn stock_fixture(
         });
     }
     (client, club, preset, inventory)
+}
+
+#[test]
+fn cached_bc_tile_requires_a_live_loan_before_sending_a_drop() {
+    use plugins::prelude::*;
+    let code = "tile_stackmagic4x4";
+    let (mut c, club, _, items) = stock_fixture(&[code], 1);
+    c.room_is_mine();
+    c.when(|| Inventory.is_lent(code), false);
+    c.when(|| Inventory.furni(), items);
+    let pad = Tile::from((1, 1));
+    let offer = Supply::Club(club.offer(code).unwrap().clone());
+    for setting in ["Prefer Builders' Club", "Builders' Club only"] {
+        let opts = Options::from_settings(setting, "Drop a spare", "4 × 4");
+        let mut kit = crate::stacker::Kit::new(opts, &club, &[]);
+        let result = kit.prepare_drop(
+            &Room.info().unwrap(),
+            pad,
+            None,
+            Some(pad),
+            Some(&offer),
+            |_| false,
+        );
+        if setting == "Prefer Builders' Club" {
+            assert!(matches!(result.unwrap().0.supply, Supply::Owned(_)));
+        } else {
+            assert!(result.err().unwrap().contains("BC cannot lend"));
+        }
+    }
+    assert!(
+        !c.done()
+            .iter()
+            .any(|s| s.contains("place_lent_at") || s.contains("BuildersClubPlaceRoomItem"))
+    );
 }
 
 #[test]
@@ -626,16 +661,22 @@ fn missing_tile_rechecks_the_room_and_uses_the_preferred_source_once() {
         }
         assert_eq!(c.did(|| Inventory.place_at(-1, pad)), !bc);
         assert_eq!(
-            c.did(|| Outgoing::BuildersClubPlaceRoomItem
-                .send((8i32, 51i32, "", 1i32, 1i32, 0i32, false))),
+            c.did(|| Inventory.place_lent_at(
+                four,
+                (1, 1),
+                FurniLook {
+                    direction: Some(Direction::North),
+                    ..Default::default()
+                }
+            )),
             bc
         );
         assert_eq!(
             c.done()
                 .iter()
-                .filter(
-                    |s| s.contains("Inventory.place_at") || s.contains("BuildersClubPlaceRoomItem")
-                )
+                .filter(|s| s.contains("Inventory.place_at")
+                    || s.contains("Inventory.place_lent_at")
+                    || s.contains("BuildersClubPlaceRoomItem"))
                 .count(),
             1
         );
@@ -696,8 +737,14 @@ fn both_spare_drops_obey_the_source_even_with_a_conflicting_cart_choice() {
         first.start().unwrap().step(Clock.open_for()).unwrap();
         assert_eq!(c.did(|| Inventory.place_at(-1, home)), !bc, "{setting}");
         assert_eq!(
-            c.did(|| Outgoing::BuildersClubPlaceRoomItem
-                .send((8i32, 51i32, "", 1i32, 1i32, 0i32, false))),
+            c.did(|| Inventory.place_lent_at(
+                four,
+                (1, 1),
+                FurniLook {
+                    direction: Some(Direction::North),
+                    ..Default::default()
+                }
+            )),
             bc,
             "{setting}"
         );
@@ -727,8 +774,14 @@ fn both_spare_drops_obey_the_source_even_with_a_conflicting_cart_choice() {
         kit.poll(false).unwrap();
         assert_eq!(c.did(|| Inventory.place_at(-2, home)), !bc, "{setting}");
         assert_eq!(
-            c.did(|| Outgoing::BuildersClubPlaceRoomItem
-                .send((8i32, 52i32, "", 1i32, 1i32, 0i32, false))),
+            c.did(|| Inventory.place_lent_at(
+                two,
+                (1, 1),
+                FurniLook {
+                    direction: Some(Direction::North),
+                    ..Default::default()
+                }
+            )),
             bc,
             "{setting}"
         );
@@ -1019,10 +1072,10 @@ fn replace_prefers_bc_with_an_identical_inventory_copy_and_shows_actual_source()
     let json =
         serde_json::json!({"furni":[{"id":1,"className":"chair*4","location":{"x":0,"y":0}}]});
     crate::import_tests::mock_preview(&mut c, &json, (3, 4), 0.);
-    c.open(p)
-        .click("Settings")
-        .pick("Furniture source", "Prefer Builders' Club")
-        .click("Done");
+    // A fresh install must choose BC even without opening Settings first.
+    assert_eq!(c.plugin().source, "Prefer Builders' Club");
+    assert_eq!(Source::default(), Source::PreferClub);
+    assert_eq!(Source::parse(""), Source::PreferClub);
     c.command(":ezbuilder");
     c.open(p).pick("Multi-select", "Items");
     c.happens(Click::new(

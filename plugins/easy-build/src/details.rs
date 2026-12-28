@@ -15,6 +15,12 @@ pub(crate) struct Detail {
     pub values: BTreeMap<String, String>,
 }
 
+impl Detail {
+    pub fn allows_use(&self) -> bool {
+        self.usage_policy >= 1
+    }
+}
+
 pub fn recolors(bytes: &[u8]) -> Result<Vec<(i32, crate::colors::Rgb)>, String> {
     if bytes.len() > MAX_BODY {
         return Err("Color update too large".into());

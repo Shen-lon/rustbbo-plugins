@@ -36,6 +36,10 @@ pub(crate) struct Placement {
     correction: Correction,
     sent: bool,
     waiting: Option<Duration>,
+    // Keep the drop position separate from the final pose. Some items are
+    // first placed on clear floor for their state change.
+    already_here: BTreeSet<i32>,
+    next_check: Duration,
     candidate: Option<i32>,
     ambiguous: bool,
     removed: bool,
@@ -159,6 +163,8 @@ impl Placement {
             correction: Correction::None,
             sent: false,
             waiting: None,
+            already_here: BTreeSet::new(),
+            next_check: Duration::ZERO,
             candidate: None,
             ambiguous: false,
             removed,
@@ -174,6 +180,24 @@ impl Placement {
 
     pub fn sent(&self) -> bool {
         self.sent
+    }
+
+    fn spare(&self) -> bool {
+        !self.saved_stack && stack_size(&self.class).is_some()
+    }
+
+    pub fn stack_progress(&self) -> String {
+        let tile = self.drop_tile();
+        match self.source {
+            Source::Club(_) => format!(
+                "Waiting for a BC stack tile at ({}, {}). Check for a BC prompt.",
+                tile.x, tile.y
+            ),
+            Source::Inventory(_) => format!(
+                "Waiting for an inventory stack tile at ({}, {}).",
+                tile.x, tile.y
+            ),
+        }
     }
 
     pub fn state_timeout(&mut self, active: FurniId, now: Duration) -> bool {
@@ -264,13 +288,49 @@ impl Placement {
     }
 
     pub fn added(&mut self, f: &Furni) {
-        if !self.sent || !self.matches(f) || self.helper.as_ref().is_some_and(|h| h.id == f.id) {
+        if !self.sent
+            || !self.matches(f)
+            || self.already_here.contains(&f.id.number)
+            || self.helper.as_ref().is_some_and(|h| h.id == f.id)
+        {
             return;
         }
         if self.candidate.is_some_and(|id| id != f.id.number) {
             self.ambiguous = true
         } else {
             self.candidate = Some(f.id.number)
+        }
+    }
+
+    fn confirmation_wait(&self) -> Duration {
+        // Allow the native BC prompt on permanent furniture. Temporary tools
+        // can be supplied manually after the ordinary wait.
+        if matches!(self.source, Source::Club(_)) && !self.spare() {
+            Duration::from_secs(45)
+        } else {
+            WAIT
+        }
+    }
+
+    // A room refresh or an early event with an unsettled position can leave
+    // the item visible without a matching FurniAdded. Reuse the same source,
+    // class, anchor and ambiguity checks. Never infer a room ID from an offer.
+    fn recheck_room(&mut self, now: Duration, prior: Option<&BTreeSet<i32>>) {
+        if !self.sent || self.candidate.is_some() {
+            return;
+        }
+        if now < self.next_check
+            && self
+                .waiting
+                .is_some_and(|sent| now.saturating_sub(sent) < self.confirmation_wait())
+        {
+            return;
+        }
+        self.next_check = now + Duration::from_secs(1);
+        for f in Furniture.near(self.drop_tile(), 0) {
+            if !prior.is_some_and(|ids| ids.contains(&f.id.number)) {
+                self.added(&f);
+            }
         }
     }
 
@@ -314,14 +374,16 @@ impl Placement {
         )
     }
 
-    pub fn stop_change(&mut self) -> bool {
-        if self.work.is_some() && self.sent && self.waiting.is_some() {
-            self.state = None;
-            return true;
-        }
+    pub fn keep_placed_state(&mut self) {
+        self.state = None;
         if let Some(change) = &mut self.change {
             change.stop();
-            self.state = None;
+        }
+    }
+
+    pub fn stop_change(&mut self) -> bool {
+        if (self.work.is_some() && self.sent && self.waiting.is_some()) || self.change.is_some() {
+            self.keep_placed_state();
             return true;
         }
         false
@@ -339,6 +401,7 @@ impl Placement {
     pub fn retry(&mut self) {
         // Never unset 'sent'. A late reply must not cause another drop.
         self.waiting = None;
+        self.next_check = Duration::ZERO;
         if self.saved_stack {
             self.correction = Correction::None;
         }
@@ -348,7 +411,7 @@ impl Placement {
     }
 
     pub fn step(&mut self, now: Duration) -> Result<Option<i32>, String> {
-        self.batch_step(now, false, None, None)
+        self.batch_step(now, false, None, None, None)
     }
 
     // Transfer the original home, height and verified position together. A
@@ -380,7 +443,9 @@ impl Placement {
         keep_tile: bool,
         staging: Option<&crate::staging::Staging>,
         terrain: Option<&crate::terrain::Terrain>,
+        prior: Option<&BTreeSet<i32>>,
     ) -> Result<Option<i32>, String> {
+        self.recheck_room(now, prior);
         let progress = self.advance(now, keep_tile, staging, terrain);
         if progress.is_err() && self.change.is_none() {
             self.cancel()
@@ -425,6 +490,14 @@ impl Placement {
                 self.work = Some(self.work_spot(staging)?);
             }
             let drop_tile = self.drop_tile();
+            // Read only the anchor and only once per request. A matching
+            // original, previous drop or stack tile can already be here.
+            self.already_here = Furniture
+                .near(drop_tile, 0)
+                .into_iter()
+                .map(|f| f.id.number)
+                .collect();
+            self.next_check = now + Duration::from_millis(500);
             // The SDK's Inventory.place_at always sends North. The native
             // PlaceObject format is needed for rotated multi-tile furniture.
             match &self.source {
@@ -435,6 +508,22 @@ impl Placement {
                     "{id} {} {} {}",
                     drop_tile.x, drop_tile.y, self.direction as i32
                 )),
+                // Use the client's current offer for a borrowed tool. The
+                // warehouse page saved during a catalog scan can be stale.
+                // Rustbbo keeps any hotel confirmation in the player's hands.
+                Source::Club(_) if self.spare() => {
+                    if !Inventory.is_lent(&self.class) {
+                        return Err("BC cannot lend a stack tile in this room. Check room rights and BC availability.".into());
+                    }
+                    Inventory.place_lent_at(
+                        &self.class,
+                        drop_tile,
+                        FurniLook {
+                            direction: Some(self.direction),
+                            ..Default::default()
+                        },
+                    );
+                }
                 // This flag must be false. Only the player can accept a native
                 // Builders Club placement warning prompted by the hotel.
                 Source::Club(offer) => Outgoing::BuildersClubPlaceRoomItem.send((
@@ -472,20 +561,26 @@ impl Placement {
             self.removed = !Inventory.furni().iter().any(|i| i.id == id);
         }
         let Some(id) = self.live() else {
-            let deadline = if matches!(self.source, Source::Club(_)) {
-                Duration::from_secs(45)
-            } else {
-                WAIT
-            };
-            if now.saturating_sub(started) >= deadline {
+            if now.saturating_sub(started) >= self.confirmation_wait() {
+                if self.spare() {
+                    let at = self.drop_tile();
+                    return Err(match self.source {
+                        Source::Club(_) => format!("BC did not confirm a stack tile at ({}, {}). Check the room and any BC prompt before placing one manually.", at.x, at.y),
+                        Source::Inventory(_) if self.candidate.is_some() =>
+                            "A stack tile appeared, but inventory did not confirm removal. Check the room before placing another.".into(),
+                        Source::Inventory(_) => format!("No inventory stack tile was confirmed at ({}, {}). Check the room and your inventory.", at.x, at.y),
+                    });
+                }
                 return Err(match self.source {
                     Source::Inventory(id) => format!(
                         "No confirmed placement of {} (inventory ID {id}). Retry checks for a late reply without dropping a second item.",
                         self.class
                     ),
                     Source::Club(_) => format!(
-                        "No club placement confirmed for {}. Check the client for a Builders Club warning and retry to recheck.",
-                        self.class
+                        "No new BC {} found at ({}, {}). Check any BC prompt. Retry checks the room without placing another.",
+                        self.class,
+                        self.drop_tile().x,
+                        self.drop_tile().y
                     ),
                 });
             }

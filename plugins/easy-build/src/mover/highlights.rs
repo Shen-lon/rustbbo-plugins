@@ -5,17 +5,24 @@ use super::*;
 type Highlights = BTreeMap<FurniId, Paint>;
 
 fn paint_group(next: &Highlights, room: &[Furni]) -> Option<usize> {
-    let extra = next.values().filter(|&&p| p != SELECTED).count();
+    // Large moves hide the originals using the same grouping as picks.
+    let hidden = Paint::new().hide();
+    let common = if next.values().filter(|&&p| p == hidden).count() > next.len() / 2 {
+        hidden
+    } else {
+        SELECTED
+    };
+    let extra = next.values().filter(|&&p| p != common).count();
     let outside = room.iter().filter(|f| !next.contains_key(&f.id));
     let exceptions: Vec<_> = outside.map(|f| f.id).collect();
     let rules = 1 + exceptions.len() + extra;
     if rules <= PAINT_LIMIT {
-        Things::Furni.paint(&SELECTED);
+        Things::Furni.paint(&common);
         // A bare layer exempts this ID from the broader room rule.
         for id in exceptions {
             Things::OneFurni(id).clean();
         }
-        for (&id, paint) in next.iter().filter(|(_, p)| **p != SELECTED) {
+        for (&id, paint) in next.iter().filter(|(_, p)| **p != common) {
             Things::OneFurni(id).paint(paint);
         }
         return Some(rules);
@@ -25,7 +32,7 @@ fn paint_group(next: &Highlights, room: &[Furni]) -> Option<usize> {
     let mut classes = BTreeMap::<&str, Option<usize>>::new();
     for f in room {
         let count = classes.entry(&f.class.code).or_insert(Some(0));
-        if next.get(&f.id) != Some(&SELECTED) {
+        if next.get(&f.id) != Some(&common) {
             *count = None;
         } else if let Some(n) = count {
             *n += 1;
@@ -38,7 +45,7 @@ fn paint_group(next: &Highlights, room: &[Furni]) -> Option<usize> {
         return None;
     }
     for &code in classes.keys() {
-        Things::Class(code.to_owned()).paint(&SELECTED);
+        Things::Class(code.to_owned()).paint(&common);
     }
     for f in room {
         if let Some(paint) = next.get(&f.id)
@@ -55,13 +62,18 @@ impl Mover {
         // Individual clean calls can leave bare layers in the SDK budget.
         // Selection owns the scenery until a move or paste preview starts.
         Scenery.clean_all();
+        // clean_all also removes the ghosts associated with this scenery.
+        self.ghosts.clear();
         self.pending_paint = false;
         self.paints.clear();
         self.grouped_rules = None;
     }
 
     pub(super) fn highlight(&mut self, next: Highlights) {
-        if self.grouped_rules.is_some() || self.paints.len() > LIMIT || next.len() > LIMIT {
+        if self.grouped_rules.is_some()
+            || self.paints.len() > PAINT_LIMIT / 2
+            || next.len() > PAINT_LIMIT / 2
+        {
             self.clear_highlights();
         } else {
             self.paints.retain(|id, _| {
@@ -82,12 +94,28 @@ impl Mover {
         }
     }
 
+    pub(super) fn quick_aim_ready(&self) -> bool {
+        self.quick && !self.selected.is_empty() && !self.mode.preview() && !self.running()
+    }
+
     pub(crate) fn advance_selection(&mut self, filter: &ClassFilter) -> bool {
+        if let Some(work) = self.large.take() {
+            self.advance_large(*work);
+            return true;
+        }
         if self.pending_filter {
             self.refilter(filter);
             return true;
         }
         if !std::mem::take(&mut self.pending_paint) {
+            if self.next_ghost.is_some() {
+                self.render_ghosts();
+                return true;
+            }
+            if self.quick_aim_ready() {
+                self.aim();
+                return true;
+            }
             return false;
         }
         let mut next = std::mem::take(&mut self.paints);

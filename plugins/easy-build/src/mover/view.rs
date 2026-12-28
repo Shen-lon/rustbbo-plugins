@@ -1,6 +1,6 @@
 use super::*;
 const AXES: [&str; 3] = ["X", "Y", "Z"];
-const INK: Color = Color::rgb(15, 42, 55);
+pub(super) const INK: Color = Color::rgb(15, 42, 55);
 const WARNING: Color = Color::rgb(157, 35, 37);
 const SOURCE: Color = Color::rgb(183, 132, 255);
 const DESTINATION: Color = Color::rgb(255, 224, 85);
@@ -34,7 +34,7 @@ impl Mover {
         // Reserve every source anchor and every destination without a
         // ghost first, then fill the rest of the rotated footprints.
         let mut tiles = BTreeMap::new();
-        for f in self.selected.values().take(LIMIT) {
+        for f in self.selected.values() {
             tiles.insert(f.tile.unwrap(), (SOURCE, 46));
         }
         for step in self.plan.moves.iter().skip(self.ghost_limit()) {
@@ -51,7 +51,7 @@ impl Mover {
                 tiles.entry(tile).or_insert((DESTINATION, 68));
             }
         }
-        for f in self.selected.values().take(LIMIT) {
+        for f in self.selected.values() {
             for tile in plan::footprint(f, f.tile.unwrap()) {
                 if tiles.len() >= 400 {
                     break;
@@ -98,13 +98,22 @@ impl Mover {
         if self.copying() {
             return;
         }
-        for &(tile, colour, opacity) in self.marks.get_or_init(|| self.position_marks()) {
+        // Reserve 100 marks for the handles and one while the mouse hint fades.
+        let tip = self.mouse_tip_until.map_or(0, |until| {
+            let left = until.saturating_sub(Clock.open_for()).as_millis();
+            (left.min(750) * 100 / 750) as u8
+        });
+        let limit = 400 - usize::from(tip > 0);
+        for &(tile, colour, opacity) in self
+            .marks
+            .get_or_init(|| self.position_marks())
+            .iter()
+            .take(limit)
+        {
             over.tile(tile).paint(colour).opacity(opacity);
         }
-        // While following the pointer the buttons would move away from
-        // every click. Show them once the user pins the preview.
         if matches!(self.mode, Mode::Adjust | Mode::Axis(..)) {
-            self.draw_axes(over);
+            self.draw_axes(over, tip);
         }
     }
 
@@ -169,7 +178,7 @@ impl Mover {
                     self.edit_selection(false);
                 }
             });
-            if ui.link("Cancel move").clicked() {
+            if ui.button("Cancel move").clicked() {
                 self.cancel();
             }
             return;
@@ -184,12 +193,7 @@ impl Mover {
             if self.selected.is_empty() {
                 self.highlight_notice(ui, n);
             }
-            if n <= LIMIT {
-                self.wall_adjust(ui, positions);
-            } else {
-                ui.text("Narrow the wall selection to 300 items to move them.")
-                    .small();
-            }
+            self.wall_adjust(ui, positions);
             if self.running() {
                 return;
             }
@@ -197,7 +201,7 @@ impl Mover {
                 self.clear_link(ui);
             }
         }
-        if self.quick && self.mode != Mode::Idle && ui.link("Cancel move").clicked() {
+        if self.quick && self.mode != Mode::Idle && ui.button("Cancel move").clicked() {
             self.cancel();
         }
     }
@@ -294,10 +298,6 @@ impl Mover {
             {
                 ui.text(area.label()).small();
             }
-            if !self.copying() && n > LIMIT {
-                ui.text("Narrow the selection to 300 items to move them.")
-                    .small();
-            }
             let f = self.selected.values().next().unwrap();
             if n == 1 && (!self.copying() || self.rectangle.is_none()) {
                 let t = f.tile.unwrap();
@@ -316,12 +316,12 @@ impl Mover {
                 } else {
                     "Adjust floor position"
                 };
-                if (self.copying() || n <= LIMIT) && ui.button(action).clicked() {
+                if ui.button(action).clicked() {
                     self.edit.height.stop();
                     if self.copying() {
                         copy = Some(SaveChoice::Selection);
                     } else {
-                        self.aim();
+                        self.adjust_position();
                     }
                 }
                 if !self.copying()
@@ -406,12 +406,59 @@ impl Mover {
             ui.toggle("Flatten", &mut self.offset.flat)
                 .tip("Align pieces at one height");
         });
-        if self.offset.stack {
-            if !before.stack {
-                self.auto_helper();
+        if self.offset.stack && !before.stack {
+            self.auto_helper();
+        } else if !self.offset.stack {
+            self.offset.cm = 0;
+        }
+        self.move_options(ui);
+        if !self.sliders_hidden {
+            self.position_sliders(ui, info);
+        }
+        // Keep text drafts independent of the sliders for precise input.
+        let valid = self.offset_fields(ui, info);
+        if before != self.offset {
+            self.dirty = true;
+            self.mode = Mode::Adjust;
+        }
+        if self.dirty {
+            self.rebuild();
+        }
+        self.move_status(ui);
+        self.move_links(ui);
+        self.move_buttons(ui, valid);
+    }
+
+    fn move_options(&mut self, ui: &mut Ui) {
+        ui.row(|ui| {
+            if ui
+                .link(if self.sliders_hidden {
+                    "Show sliders"
+                } else {
+                    "Hide sliders"
+                })
+                .clicked()
+            {
+                self.sliders_hidden = !self.sliders_hidden;
             }
+            if ui
+                .link(if self.move_advanced {
+                    "Hide advanced"
+                } else {
+                    "Advanced"
+                })
+                .clicked()
+            {
+                self.move_advanced = !self.move_advanced;
+                if !self.move_advanced && self.mode == Mode::Helper {
+                    self.mode = Mode::Adjust;
+                }
+            }
+        });
+        if self.move_advanced && self.offset.stack {
             ui.row(|ui| {
                 if ui.link("Pick stack tile").clicked() {
+                    self.mouse_tip_until = None;
                     self.mode = Mode::Helper;
                 }
                 if let Some(h) = &self.helper {
@@ -431,40 +478,20 @@ impl Mover {
                     .small();
                 }
             });
-        } else {
-            self.offset.cm = 0;
         }
-        ui.text(match self.mode {
+        let hint = match self.mode {
             Mode::Helper => "Click your stack tile. It returns after the move.",
             Mode::Aim => "Click a destination to pin the preview.",
             Mode::Axis(0, ..) => "Moving along X. Click a tile to set the preview.",
             Mode::Axis(1, ..) => "Moving along Y. Click a tile to set the preview.",
             Mode::Axis(..) => "Move up or down the room. Click to set Z.",
-            _ => "Click a tile or use your Move shortcuts.",
-        })
-        .small();
-        if ui
-            .link(if self.sliders {
-                "Hide sliders"
-            } else {
-                "Show sliders"
-            })
-            .clicked()
-        {
-            self.sliders = !self.sliders;
-        }
-        if self.sliders {
-            self.position_sliders(ui, info);
-        }
-        // Keep text drafts independent of the sliders for precise input.
-        let valid = self.offset_fields(ui, info);
-        if before != self.offset {
-            self.dirty = true;
-            self.mode = Mode::Adjust;
-        }
-        if self.dirty {
-            self.rebuild();
-        }
+            _ if self.move_advanced => "Click a tile or use your Move shortcuts.",
+            _ => return,
+        };
+        ui.text(hint).small();
+    }
+
+    fn move_status(&self, ui: &mut Ui) {
         let count = self.plan.moves.len();
         let blocked = self.plan.blocked.len();
         let unchanged = self.selected.len().saturating_sub(count + blocked);
@@ -473,7 +500,9 @@ impl Mover {
         } else {
             format!("{count} ready")
         };
-        if blocked > 0 {
+        if self.large.is_some() || self.next_ghost.is_some() {
+            ui.text("Preparing the preview…").small();
+        } else if blocked > 0 {
             ui.text(format!("{summary}, {blocked} blocked in red."))
                 .bold()
                 .color(WARNING);
@@ -481,16 +510,22 @@ impl Mover {
             ui.text(format!("{}  {why}", label(&self.selected[&id])))
                 .small();
         } else if let Some(step) = self.plan.moves.first() {
-            ui.text(format!(
-                "{summary}. First tile ({}, {}), height {:.2}",
-                step.tile.x, step.tile.y, step.height
-            ))
-            .bold();
-        } else {
-            ui.text("Choose a new position to preview the move.")
-                .small();
+            if self.move_advanced {
+                ui.text(format!(
+                    "{summary}. First tile ({}, {}), height {:.2}",
+                    step.tile.x, step.tile.y, step.height
+                ))
+                .bold();
+            } else {
+                ui.text(summary).small();
+            }
         }
-        if count > 0 && self.automatic && self.offset.stack && self.helper.is_none() {
+        if self.move_advanced
+            && count > 0
+            && self.automatic
+            && self.offset.stack
+            && self.helper.is_none()
+        {
             ui.text("Move here applies the preview. Stop keeps confirmed moves.")
                 .small();
         }
@@ -505,8 +540,44 @@ impl Mover {
             ui.text("Estimated stacking. Re-enter to check blocked tiles.")
                 .small();
         }
+    }
+
+    fn move_links(&mut self, ui: &mut Ui) {
         ui.row(|ui| {
-            let can = valid && count > 0 && self.mode == Mode::Adjust;
+            if self.mode == Mode::Aim {
+                if ui.link("Use axes to move").clicked() {
+                    self.mode = Mode::Adjust;
+                }
+            } else if ui.link("Hover to move").clicked() {
+                self.mouse_tip_until = None;
+                self.edits = Default::default();
+                self.mode = Mode::Aim;
+            }
+            if ui.link("Reset").clicked() {
+                self.edits = Default::default();
+                self.mode = Mode::Adjust;
+                self.offset = Offset {
+                    stack: self.offset.stack,
+                    ..Default::default()
+                };
+                self.rebuild();
+            }
+            if ui.link("Edit selection").clicked() {
+                self.edit_selection(false);
+            }
+        });
+    }
+
+    fn move_buttons(&mut self, ui: &mut Ui, valid: bool) {
+        let count = self.plan.moves.len();
+        let blocked = self.plan.blocked.len();
+        ui.grid(2, |ui| {
+            let can = valid
+                && count > 0
+                && self.mode == Mode::Adjust
+                && self.large.is_none()
+                && self.next_ghost.is_none()
+                && !self.pending_paint;
             ui.enabled(can, |ui| {
                 let mut question = format!(
                     "Move {} to the previewed positions?",
@@ -547,29 +618,7 @@ impl Mover {
                     self.apply();
                 }
             });
-            if self.mode == Mode::Aim {
-                if ui.link("Pin preview").clicked() {
-                    self.mode = Mode::Adjust;
-                }
-            } else if ui.link("Pick destination").clicked() {
-                self.edits = Default::default();
-                self.mode = Mode::Aim;
-            }
-            if ui.link("Reset").clicked() {
-                self.edits = Default::default();
-                self.mode = Mode::Adjust;
-                self.offset = Offset {
-                    stack: self.offset.stack,
-                    ..Default::default()
-                };
-                self.rebuild();
-            }
-        });
-        ui.row(|ui| {
-            if ui.link("Edit selection").clicked() {
-                self.edit_selection(false);
-            }
-            if ui.link("Cancel move").clicked() {
+            if ui.button("Cancel move").clicked() {
                 self.cancel();
             }
         });

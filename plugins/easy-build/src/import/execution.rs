@@ -165,7 +165,11 @@ impl Import {
             if Clock.open_for() >= deadline {
                 self.color_deadline = None;
                 self.collect_confirmed = false;
-                self.message = "Color confirmation timed out. Originals kept. Review colors and confirm pickup.".into();
+                self.message = if self.replacement.as_ref().is_some_and(|job| !job.picked_early.is_empty()) {
+                    "Color confirmation timed out. Check the colors and remaining originals."
+                } else {
+                    "Color confirmation timed out. Originals kept. Review colors and confirm pickup."
+                }.into();
                 Chat.notice(&self.message);
                 return false;
             }
@@ -180,7 +184,15 @@ impl Import {
         }
         let result = self.collect_originals(mover);
         if let Err(why) = result {
-            self.message = format!("{why} Originals kept.");
+            self.message = if self
+                .replacement
+                .as_ref()
+                .is_some_and(|job| !job.picked_early.is_empty())
+            {
+                format!("{why} Check the room. Unstackable originals were already picked up.")
+            } else {
+                format!("{why} Originals kept.")
+            };
             Chat.notice(&self.message);
             return false;
         }
@@ -204,7 +216,7 @@ impl Import {
             return Err("Review the pending colors first.".into());
         }
         let groups = run
-            .verified_replacements(&self.preset, &job.originals)
+            .verified_replacements(&self.preset, job)
             .ok_or("Items changed or missing. Check the room before retrying pickup.")?;
         mover.pickup_originals(job, groups)
     }
@@ -429,6 +441,14 @@ impl Import {
         if let Some(f) = &self.helper
             && let Some(target) = run.landing(&self.preset, &self.recipe, &self.cart.sizes)
             && self.kit.request(f, target)?
+        {
+            return Ok(());
+        }
+        if self.collect_confirmed
+            && let Some(job) = &mut self.replacement
+            && let Some(i) = run.next_drop(&self.recipe)
+            && !placement::floor_first(&self.preset.furni[i].class_name)
+            && !job.ready_for_drop(i, self.preset.furni.len())?
         {
             return Ok(());
         }

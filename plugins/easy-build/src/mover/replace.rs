@@ -1,6 +1,6 @@
 //! Select targets and sample a pattern independently. No room edits here.
 use super::{editing::Menu, *};
-use crate::preset::{Location, Place, Preset};
+use crate::preset::{Details, Location, Place, Preset};
 use plugins::ui::SlotTouch;
 
 struct Piece {
@@ -44,6 +44,23 @@ enum Pick {
         start: Option<Tile>,
     },
 }
+impl plugins::ui::Choice for Pick {
+    const OPTIONS: &'static [Self] = &[
+        Self::Targets,
+        Self::Area {
+            pattern: false,
+            start: None,
+        },
+    ];
+
+    fn label(self) -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed(match self {
+            Self::Targets => "Items",
+            Self::Area { pattern: false, .. } => "Area",
+            _ => "Off",
+        })
+    }
+}
 #[derive(Default)]
 pub(super) struct Draft {
     initialized: bool,
@@ -54,7 +71,7 @@ pub(super) struct Draft {
     pieces: Vec<Piece>,
     force_original_state: bool,
     picking: Pick,
-    preview: Option<Replacement>,
+    preview_requested: bool,
     single: bool,
     note: String,
 }
@@ -121,13 +138,7 @@ impl Draft {
     fn click(&mut self, target: &Target, under: Option<Tile>) -> Result<(), &'static str> {
         self.note.clear();
         if let Pick::Area { pattern, start } = self.picking {
-            let t = match target {
-                Target::Tile(t) => *t,
-                Target::Furni(f) if !f.id.on_wall => {
-                    under.or(f.tile).ok_or("Click a floor tile.")?
-                }
-                _ => return Err("Click a floor tile."),
-            };
+            let t = Area::corner(target, under).ok_or("Click a floor tile.")?;
             if let Some(start) = start {
                 self.picking = Pick::Area {
                     pattern,
@@ -362,10 +373,7 @@ impl Mover {
         } else if d.single {
             d.single = false;
             d.stop();
-            match self.replacement() {
-                Ok(job) => self.edit.draft.preview = Some(job),
-                Err(why) => self.edit.draft.note = why,
-            }
+            d.preview_requested = true;
         }
         self.mark_targets();
         true
@@ -425,25 +433,27 @@ impl Mover {
         }
         let mut refresh = opening;
         let pieces_before = d.pieces.len();
-        ui.title("Replace in");
-        ui.row(|ui| {
-            if ui
-                .button("Items")
-                .tip("Click individual originals in the room")
-                .clicked()
-            {
-                d.start(Pick::Targets);
-                refresh = true;
-            }
-            if ui
-                .button("Area")
-                .tip("Select two corners to replace only inside them")
-                .clicked()
-            {
-                d.start(Pick::Area {
+        ui.grid(2, |ui| {
+            let current = match d.picking {
+                Pick::Area { pattern: false, .. } => Pick::Area {
                     pattern: false,
                     start: None,
-                });
+                },
+                Pick::Targets => Pick::Targets,
+                _ => Pick::Off,
+            };
+            let mut mode = current;
+            if ui
+                .radio("Replace in", &mut mode)
+                .tip("Click the selected mode again to stop picking.")
+                .changed()
+            {
+                if mode == current {
+                    d.stop();
+                    d.note.clear();
+                } else {
+                    d.start(mode);
+                }
                 refresh = true;
             }
             if ui.toggle("Whole room", &mut d.whole).changed() {
@@ -531,7 +541,7 @@ impl Mover {
             }
         });
         ui.toggle("Force original state", &mut d.force_original_state)
-            .tip("On uses the state of each original. Off keeps each sample's state.");
+            .tip("On uses the original state. Off uses the sample's state. Protected items keep their default state.");
         if !d.single
             && let Some(hint) = d.hint()
         {
@@ -565,19 +575,23 @@ impl Mover {
                 return;
             }
             self.edit.draft.stop();
-            match self.replacement() {
-                Ok(job) => {
-                    self.edit.draft.preview = Some(job);
-                    self.edit.draft.note.clear();
-                }
-                Err(why) => self.edit.draft.note = why,
+            self.edit.draft.preview_requested = true;
+        }
+    }
+    pub(crate) fn take_replacement(&mut self, details: &Details) -> Option<Replacement> {
+        if !std::mem::take(&mut self.edit.draft.preview_requested) {
+            return None;
+        }
+        self.edit.draft.note.clear();
+        match self.replacement(details) {
+            Ok(job) => Some(job),
+            Err(why) => {
+                self.edit.draft.note = why;
+                None
             }
         }
     }
-    pub(crate) fn take_replacement(&mut self) -> Option<Replacement> {
-        self.edit.draft.preview.take()
-    }
-    pub(super) fn replacement(&self) -> Result<Replacement, String> {
+    pub(super) fn replacement(&self, details: &Details) -> Result<Replacement, String> {
         let d = &self.edit.draft;
         let code = d.source.trim();
         let whole = d.whole;
@@ -600,17 +614,35 @@ impl Mover {
             return Err("Choose at most 5000 replacement pieces.".into());
         }
         let (anchor, base) = d.origin().ok_or("Pick replacement items or an area.")?;
+        // Check the sample, not the original. Force original state only
+        // chooses a value for a piece that can actually be used.
+        let editable: Vec<_> = pieces
+            .iter()
+            .map(|piece| {
+                let detail = details.get(&piece.id.number);
+                crate::preset::has_state(piece.state, detail)
+                    || (detail.is_none()
+                        && d.force_original_state
+                        && piece.state == 0
+                        && Furniture.states(&piece.code).iter().any(|&s| s > 0))
+            })
+            .collect();
         let mut p = Preset::default();
         let mut origin = Tile {
             x: i32::MAX,
             y: i32::MAX,
         };
         for f in &originals {
-            if live.get(&f.id) != Some(f) {
+            if live.get(&f.id).is_none_or(|now| !same_for_pickup(f, now)) {
                 return Err("The originals changed. Select them again.".into());
             }
             let tile = f.tile.ok_or("Choose floor furniture.")?;
-            for piece in pieces {
+            for (piece, &can_set_state) in pieces.iter().zip(&editable) {
+                // The original always occupies the anchor. An offset piece
+                // can still fit on bare floor beside it, checked in the preview.
+                if piece.tile == anchor && placement::floor_first(&piece.code) {
+                    return Err(Replacement::floor_error(&piece.code, tile));
+                }
                 let x = tile.x + piece.tile.x - anchor.x;
                 let y = tile.y + piece.tile.y - anchor.y;
                 let z = ((f.height + (piece.height - base)) * 100.).round() / 100.;
@@ -628,14 +660,14 @@ impl Mover {
                     name: format!("{}[{id}]", piece.code),
                     class_name: piece.code.clone(),
                     rotation: piece.direction as u8,
-                    state: Some(
-                        if d.force_original_state {
+                    state: {
+                        let value = if d.force_original_state {
                             f.state
                         } else {
                             piece.state
-                        }
-                        .to_string(),
-                    ),
+                        };
+                        (can_set_state && value >= 0).then(|| value.to_string())
+                    },
                     location: Location { x, y, z },
                 });
             }
@@ -649,6 +681,8 @@ impl Mover {
             room: self.room.ok_or("Room changed.")?,
             bytes: serde_json::to_vec(&p).map_err(|e| e.to_string())?,
             originals,
+            picked_early: Default::default(),
+            pending_pickup: None,
         })
     }
 }

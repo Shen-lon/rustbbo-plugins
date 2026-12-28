@@ -232,7 +232,13 @@ impl Kit {
     ) -> Result<(Choice, Placement), String> {
         let choice = self
             .choose(info, near, target, preferred, primary, reserved)
-            .ok_or("No usable spare or clear parking spot. Check the stack tile size.")?;
+            .ok_or_else(|| {
+                if !self.offers.is_empty() && !self.offers.keys().any(|name| Inventory.is_lent(name)) {
+                    "BC cannot lend a stack tile in this room. Check room rights and BC availability."
+                } else {
+                    "No usable spare or clear parking spot. Check the stack tile size."
+                }
+            })?;
         let drop = choice.start()?;
         Ok((choice, drop))
     }

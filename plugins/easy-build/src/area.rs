@@ -8,6 +8,18 @@ pub(crate) struct Area {
 }
 
 impl Area {
+    // A multi-tile item can span both corners. A tall sprite can also
+    // project over an unrelated tile, so check the rotated footprint.
+    pub fn corner(target: &Target, under: Option<Tile>) -> Option<Tile> {
+        match target {
+            Target::Tile(t) => Some(*t),
+            Target::Furni(f) if !f.id.on_wall => under
+                .filter(|&t| crate::placement::occupies(f, t))
+                .or(f.tile),
+            _ => None,
+        }
+    }
+
     pub fn between(a: Tile, b: Tile) -> Self {
         Self {
             min: (a.x.min(b.x), a.y.min(b.y)).into(),

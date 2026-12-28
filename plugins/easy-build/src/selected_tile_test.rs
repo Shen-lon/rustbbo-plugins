@@ -51,6 +51,7 @@ fn selected_tile_matches_size_and_returns_to_its_original_height_without_pickup(
     c.when(|| Furniture.with_id(id), Some(tile.clone()));
     c.open(EasyBuild::PANEL)
         .click("Settings")
+        .pick("Furniture source", "Inventory only")
         .pick("Stacking", "Use a stack tile in the room")
         .pick("Stack tile size", "2 × 2")
         .click("Done");

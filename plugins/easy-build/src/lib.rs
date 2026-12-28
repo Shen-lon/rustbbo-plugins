@@ -93,7 +93,7 @@ struct EasyBuild {
     expiry_at: Option<Duration>,
     #[skip]
     positions: walls::Positions,
-    #[default("Inventory only")]
+    #[default("Prefer Builders' Club")]
     source: String,
     #[default("Automatic")]
     stacking: String,
@@ -160,8 +160,21 @@ struct EasyBuild {
 }
 
 impl EasyBuild {
+    // Let Rustbbo place a carried stack tile even if a Replace picker is on.
+    fn dropping_stack_tile(&self) -> bool {
+        self.mover.wants_replace()
+            && Inventory
+                .carried()
+                .as_ref()
+                .and_then(|item| item.class())
+                .is_some_and(|class| placement::stack_size(&class.code).is_some())
+    }
+
     fn handle_click(&mut self, click: &mut Click) {
         self.held_nudge = None;
+        if self.dropping_stack_tile() {
+            return;
+        }
         if self.tool_active() && self.tool.click(&click.target) {
             click.cancel();
             return;
@@ -547,6 +560,9 @@ impl Events for EasyBuild {
     }
 
     fn double_click(&mut self, click: &mut DoubleClick) {
+        if self.dropping_stack_tile() {
+            return;
+        }
         if self.tool_active() && self.tool.captures(&click.target) {
             click.cancel();
             return;
@@ -951,7 +967,7 @@ impl EasyBuild {
             if job.wall_restore.running() {
                 job.wall_restore.tick(&self.positions);
             } else {
-                job.tick(&mut self.club, self.ghost_style);
+                job.tick(&mut self.club, self.ghost_style, &self.data);
                 self.check_collection();
             }
             return;

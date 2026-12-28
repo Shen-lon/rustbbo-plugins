@@ -248,10 +248,10 @@ fn unstackable_state_is_confirmed_in_place_before_spare_and_normal_items() {
 
 #[test]
 fn only_floor_items_never_drop_a_spare_and_blocked_footprints_can_retry() {
-    let save = json!({"furni":[{"id":1,"className":"bw_water_2","location":{"x":0,"y":0,"z":0},"rotation":2}]});
-    let mut c = room(save.clone(), &["bw_water_2", FOUR]);
+    let save = json!({"furni":[{"id":1,"className":"hc_rllr","location":{"x":0,"y":0,"z":0},"rotation":2}]});
+    let mut c = room(save.clone(), &["hc_rllr", FOUR]);
     mock_preview(&mut c, &save, (7, 7), 0.);
-    let mut item = owned(-1, "bw_water_2");
+    let mut item = owned(-1, "hc_rllr");
     item.class.width = 2;
     c.when(|| Inventory.furni(), vec![item, owned(-2, FOUR)]);
     let other = Furni {
@@ -261,7 +261,7 @@ fn only_floor_items_never_drop_a_spare_and_blocked_footprints_can_retry() {
     };
     pin_paste(&mut c, (7, 7));
     assert!(!c.plugin().can_nudge(true));
-    // The occupied square is under the far end of the rotated water patch.
+    // The occupied square is under the far end of the rotated roller.
     c.when(|| Furniture.all(), vec![other.clone()]);
     c.happens(FurniAdded {
         furni: other.clone(),
@@ -270,10 +270,10 @@ fn only_floor_items_never_drop_a_spare_and_blocked_footprints_can_retry() {
     let red = cyan(78)
         .tint(Color::rgb(255, 100, 100))
         .outline(Color::rgb(243, 67, 62));
-    let water = Ghost::new("bw_water_2", (7, 7))
+    let roller = Ghost::new("hc_rllr", (7, 7))
         .direction(Direction::East)
         .height(0.);
-    assert!(changed(&c, 1000, &water, red));
+    assert!(changed(&c, 1000, &roller, red));
     assert!(c.open(PANEL).shows("Red items need empty floor"));
     assert!(!c.open(PANEL).shows("Paste here"));
     c.when(|| Furniture.all(), vec![]);
@@ -281,7 +281,7 @@ fn only_floor_items_never_drop_a_spare_and_blocked_footprints_can_retry() {
         furni: other.clone(),
     });
     c.wait(SECOND);
-    assert!(changed(&c, 1000, &water, cyan(78)));
+    assert!(changed(&c, 1000, &roller, cyan(78)));
     c.open(PANEL).click("Paste here");
     // A second obstruction after confirmation still has a safe retry.
     c.when(|| Furniture.all(), vec![other]);
@@ -296,12 +296,12 @@ fn only_floor_items_never_drop_a_spare_and_blocked_footprints_can_retry() {
 }
 
 #[test]
-fn raising_a_mixed_paste_keeps_water_at_its_level_in_preview_and_on_drop() {
+fn raising_a_mixed_paste_keeps_roller_at_its_level_in_preview_and_on_drop() {
     let save = json!({"furni":[
-        {"id":1,"className":"bw_water_1","location":{"x":0,"y":0,"z":0}},
+        {"id":1,"className":"hc_rllr","location":{"x":0,"y":0,"z":0}},
         {"id":2,"className":"lamp","location":{"x":1,"y":0,"z":0}}
     ]});
-    let mut c = room(save, &["bw_water_1", "lamp", ONE]);
+    let mut c = room(save, &["hc_rllr", "lamp", ONE]);
     c.when(|| Room.tiles(), vec![(1, 1).into()]);
     c.open(PANEL)
         .click("Settings")
@@ -333,7 +333,7 @@ fn raising_a_mixed_paste_keeps_water_at_its_level_in_preview_and_on_drop() {
         c.open(PANEL).story()
     );
     assert!(!c.did(|| Inventory.place_at(-3, (1, 1))));
-    placed(&mut c, owned(-1, "bw_water_1"), 72, (3, 4));
+    placed(&mut c, owned(-1, "hc_rllr"), 72, (3, 4));
     c.wait(SECOND);
     assert!(
         c.did(|| Inventory.place_at(-3, (1, 1))),
@@ -360,10 +360,10 @@ fn raising_a_mixed_paste_keeps_water_at_its_level_in_preview_and_on_drop() {
 #[test]
 fn a_late_obstruction_cannot_start_a_mixed_paste_or_paint_the_lamp_red() {
     let save = json!({"furni":[
-        {"id":1,"className":"bw_water_1","location":{"x":0,"y":0,"z":0}},
+        {"id":1,"className":"hc_rllr","location":{"x":0,"y":0,"z":0}},
         {"id":2,"className":"lamp","location":{"x":0,"y":0,"z":1}}
     ]});
-    let mut c = room(save, &["bw_water_1", "lamp", ONE]);
+    let mut c = room(save, &["hc_rllr", "lamp", ONE]);
     c.open(PANEL)
         .click("Settings")
         .pick("Stacking", "Automatic")

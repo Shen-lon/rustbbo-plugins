@@ -141,6 +141,69 @@ fn pickup_hides_floor_and_wall_then_restores_both_before_the_first_request() {
 }
 
 #[test]
+fn pickup_continues_when_the_next_item_switches_state() {
+    let items: Vec<_> = (1..=13).map(|id| lamp(id, id, 3, 0.)).collect();
+    let mut c = room(&items);
+    start(&mut c);
+    for f in &items {
+        pick(&mut c, f);
+    }
+    c.open(MAIN)
+        .click("nav_pickup")
+        .click("Preview pickup")
+        .click("Confirm pickup");
+    c.wait(TICK);
+    for (i, f) in items.iter().enumerate() {
+        assert!(c.did(|| f.pick_up()), "pickup {}", i + 1);
+        if let Some(next) = items.get(i + 1) {
+            let mut changed = next.clone();
+            changed.state += 1;
+            c.when(|| Furniture.with_id(next.id), Some(changed));
+            assert!(!c.did(|| next.pick_up()));
+        }
+        c.when(|| Furniture.with_id(f.id), None);
+        c.wait(TICK);
+    }
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("Furniture.pick_up("))
+            .count(),
+        13
+    );
+    assert!(!c.plugin().mover.running());
+}
+
+#[test]
+fn pickup_still_rejects_other_changes_alongside_a_state_change() {
+    let f = lamp(1, 4, 4, 0.);
+    for change in 0..7 {
+        let mut c = room(std::slice::from_ref(&f));
+        start(&mut c);
+        pick(&mut c, &f);
+        c.open(MAIN)
+            .click("nav_pickup")
+            .click("Preview pickup")
+            .click("Confirm pickup");
+        let mut changed = f.clone();
+        changed.state = 1;
+        match change {
+            0 => changed.owner_id += 1,
+            1 => changed.id = 2.into(),
+            2 => changed.tile = Some((5, 4).into()),
+            3 => changed.direction = Direction::West,
+            4 => changed.height += 0.01,
+            5 => changed.class.code = "stool".into(),
+            _ => {}
+        }
+        c.when(|| Furniture.with_id(f.id), (change != 6).then_some(changed));
+        c.wait(TICK);
+        assert!(!c.done().iter().any(|s| s.contains("Furniture.pick_up(")));
+        assert!(c.plugin().mover.message.contains("A selected item changed"));
+    }
+}
+
+#[test]
 fn pickup_preview_exits_restore_visibility_without_collecting() {
     let a = lamp(1, 4, 4, 0.);
     let other = lamp(2, 5, 4, 0.);

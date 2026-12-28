@@ -11,6 +11,12 @@ pub(crate) use outside::{Outside, OutsideItem};
 
 pub(crate) type Details = BTreeMap<i32, Detail>;
 
+// The SDK's Furni snapshot omits usagePolicy. When joining mid-room a
+// zero alone doesn't tell us whether an item has an editable state.
+pub(crate) fn has_state(state: i32, detail: Option<&Detail>) -> bool {
+    state >= 0 && detail.map_or(state != 0, Detail::allows_use)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Effect,
@@ -393,10 +399,7 @@ impl Index {
                 });
             } else {
                 let detail = details.get(&live);
-                // The SDK exposes state but not usagePolicy on a Furni. Entry
-                // messages supply it. When loaded mid-room, avoid guessing
-                // whether "0" on a static object is meaningful.
-                if f.state >= 0 && detail.map_or(f.state != 0, |d| d.usage_policy >= 1) {
+                if has_state(f.state, detail) {
                     state = Some(f.state.to_string());
                 }
                 if detail.is_none() {

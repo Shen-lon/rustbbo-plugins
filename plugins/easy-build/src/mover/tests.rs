@@ -182,7 +182,8 @@ fn quick_area_confirms_groups_and_pins_after_both_corners() {
     c.click_tile((3, 4));
     assert!(matches!(c.plugin().mover.mode, Mode::Area(Some(_))));
     c.click_tile((3, 5));
-    assert_eq!(c.plugin().mover.mode, Mode::Aim);
+    assert_eq!(c.plugin().mover.mode, Mode::Adjust);
+    assert_eq!(key(&mut c, "key-z.png").0, Tile::from((3, 4)));
     c.click_tile((4, 4));
     assert!(c.plugin().mover.offset.stack);
     c.open(EasyBuild::PANEL)
@@ -214,7 +215,11 @@ fn helper() -> Furni {
     f
 }
 fn room(items: &[Furni]) -> Client<EasyBuild> {
-    let mut c = Client::with(EasyBuild::default());
+    // The move fixtures provide their own spares without a BC catalogue.
+    let mut c = Client::with(EasyBuild {
+        source: "Inventory only".into(),
+        ..Default::default()
+    });
     c.room_is_mine();
     c.change_room(|r| {
         r.width = 16;
@@ -454,7 +459,6 @@ fn red_originals_have_no_ghost_and_only_confirmed_ready_ids_move() {
     c.open(EasyBuild::PANEL)
         .click("Adjust position")
         .toggle("Use stacker")
-        .click("Show sliders")
         .slide("X", 1);
     let m = &c.plugin().mover;
     assert_eq!(m.ghosts.len(), 1);
@@ -522,7 +526,6 @@ fn changing_z_and_flatten_updates_the_same_ghost_and_switching_to_copy_cleans_it
     c.click_tile((3, 4));
     c.open(EasyBuild::PANEL)
         .click("Adjust position")
-        .click("Show sliders")
         .slide("Z", 0.5);
     assert_eq!(c.plugin().mover.ghosts.len(), 2);
     c.open(EasyBuild::PANEL).toggle("Flatten");
@@ -612,7 +615,6 @@ fn closing_the_panel_restores_hidden_items_without_sending_a_move() {
     pick(&mut c, &f);
     c.open(EasyBuild::PANEL)
         .click("Adjust position")
-        .click("Show sliders")
         .slide("X", 1);
     c.close(EasyBuild::PANEL);
     c.wait(Duration::from_secs(3));
@@ -632,7 +634,6 @@ fn stale_preview_cannot_commit_a_new_landing_height() {
     c.open(EasyBuild::PANEL)
         .click("Adjust position")
         .toggle("Use stacker")
-        .click("Show sliders")
         .slide("X", 1)
         .click("Move here");
     c.when(|| Room.height((4, 4)), Some(1.));
@@ -644,7 +645,62 @@ fn stale_preview_cannot_commit_a_new_landing_height() {
 }
 
 #[test]
-fn movement_bounds_selection_by_overlay_capacity_and_excludes_walls() {
+fn area_uses_both_clicked_tiles_even_when_the_same_large_furni_is_hit_twice() {
+    let mut base = lamp(1, 3, 4, 0.);
+    base.class.width = 2;
+    base.class.length = 2;
+    let top = lamp(2, 4, 5, 1.);
+    let outside = lamp(3, 5, 5, 0.);
+    let group = [base.clone(), top.clone(), outside];
+    let panel = EasyBuild::PANEL;
+    for (tab, action) in [
+        ("Build tools", "nav_move"),
+        ("Build tools", "nav_pickup"),
+        ("Presets", "nav_save"),
+    ] {
+        for corners in [[(3, 4), (4, 5)], [(4, 5), (3, 4)]] {
+            let mut c = room(&group);
+            c.open(panel)
+                .tab(tab)
+                .click(action)
+                .pick("Multi-select", "Area");
+            for corner in corners {
+                assert!(
+                    c.happens(Click::new(
+                        Target::Furni(base.clone()),
+                        Some(corner.into()),
+                        Held::default()
+                    ))
+                    .is_cancelled()
+                );
+            }
+            let m = &c.plugin().mover;
+            assert_eq!(
+                m.rectangle,
+                Some(Area::between((3, 4).into(), (4, 5).into())),
+                "{action}"
+            );
+            assert_eq!(m.selected, sel(&group[..2]));
+            assert_eq!(m.paints.len(), 2);
+            assert_eq!(m.paints.get(&top.id), Some(&SELECTED));
+        }
+    }
+}
+
+#[test]
+fn area_corner_respects_rotated_footprints_and_missing_floor_hits() {
+    let mut shelf = lamp(1, 3, 4, 0.);
+    shelf.class.width = 3;
+    shelf.direction = Direction::East;
+    let target = Target::Furni(shelf);
+    let corner = |t| Area::corner(&target, Some(t));
+    assert_eq!(corner((3, 6).into()), Some((3, 6).into()));
+    assert_eq!(corner((5, 4).into()), Some((3, 4).into()));
+    assert_eq!(Area::corner(&target, None), Some((3, 4).into()));
+}
+
+#[test]
+fn stack_selection_includes_every_floor_item_above_300_and_excludes_walls() {
     let mut items: Vec<_> = (1..=301).map(|id| lamp(id, 3, 4, 0.)).collect();
     let mut wall = lamp(302, 3, 4, 0.);
     wall.id.on_wall = true;
@@ -653,12 +709,90 @@ fn movement_bounds_selection_by_overlay_capacity_and_excludes_walls() {
     start(&mut c);
     c.open(EasyBuild::PANEL).pick("Multi-select", "Stack");
     c.click_tile((3, 4));
-    assert!(c.plugin().mover.selected.is_empty());
-    items.remove(300);
-    c.when(|| Furniture.all(), items);
-    c.click_tile((3, 4));
-    assert_eq!(c.plugin().mover.selected.len(), 300);
+    assert_eq!(c.plugin().mover.selected.len(), 301);
+    assert_eq!(c.plugin().mover.paints.len(), 301);
+    assert!(c.open(EasyBuild::PANEL).shows("Adjust position"));
     assert!(c.plugin().mover.selected.keys().all(|id| !id.on_wall));
+}
+
+#[test]
+fn type_picker_keeps_large_wall_groups_when_changing_tools() {
+    let items: Vec<_> = (1..=450)
+        .map(|id| {
+            let mut f = lamp(id, 3, 4, 0.);
+            f.id.on_wall = true;
+            f.class.on_wall = true;
+            f.tile = None;
+            f
+        })
+        .collect();
+    let mut c = room(&items);
+    start(&mut c);
+    c.open(EasyBuild::PANEL).pick("Multi-select", "By type");
+    pick(&mut c, &items[0]);
+    assert_eq!(c.plugin().mover.edit.walls.len(), 450);
+    assert_eq!(c.plugin().mover.paints.len(), 450);
+    c.open(EasyBuild::PANEL)
+        .click("nav_pickup")
+        .click("Preview pickup");
+    assert!(c.plugin().mover.previewing_pickup());
+    c.open(EasyBuild::PANEL)
+        .click("Back to selection")
+        .click("nav_move");
+    assert_eq!(c.plugin().mover.edit.walls.len(), 450);
+}
+
+#[test]
+fn large_move_rechecks_the_whole_selection_before_confirmation() {
+    let mut items: Vec<_> = (1..=1_201).map(|id| lamp(id, 3, 4, 0.)).collect();
+    let mut c = room(&[]);
+    c.when(|| Furniture.all(), items.clone());
+    preview(&mut c, &items[0], (4, 4), 0.);
+    start(&mut c);
+    c.open(EasyBuild::PANEL).pick("Multi-select", "Stack");
+    c.click_tile((3, 4));
+    c.open(EasyBuild::PANEL).click("Adjust position");
+    c.click_tile((4, 4));
+    c.wait(Duration::from_millis(850));
+    assert_eq!(c.plugin().mover.plan.moves.len(), 1_201);
+    items.pop();
+    c.when(|| Furniture.all(), items.clone());
+    c.open(EasyBuild::PANEL).click("Move here");
+    c.wait(TICK);
+    assert!(c.plugin().mover.plan.moves.is_empty());
+    assert!(!c.plugin().mover.running());
+    assert!(!c.did(|| items[0].move_to((4, 4))));
+    assert!(c.open(EasyBuild::PANEL).shows("selection changed"));
+}
+
+#[test]
+fn move_preview_keeps_all_picks_even_beyond_the_ghost_budget() {
+    let items: Vec<_> = (1..=5_001).map(|id| lamp(id, 3, 4, 0.)).collect();
+    let mut c = room(&[]);
+    c.when(|| Furniture.all(), items.clone());
+    preview(&mut c, &items[0], (4, 4), 0.);
+    start(&mut c);
+    c.open(EasyBuild::PANEL).pick("Multi-select", "Area");
+    c.click_tile((3, 3));
+    c.click_tile((3, 4));
+    c.wait(Duration::from_millis(450));
+    assert_eq!(c.plugin().mover.selected.len(), 5_001);
+    assert_eq!(c.plugin().mover.paints.len(), 5_000);
+    c.open(EasyBuild::PANEL).click("Adjust position");
+    c.click_tile((4, 4));
+    c.wait(Duration::from_millis(1750));
+    let m = &c.plugin().mover;
+    assert_eq!(m.plan.moves.len(), 5_001);
+    assert_eq!(m.ghosts.len(), 5_000);
+    assert_eq!(m.paints.len(), 5_000);
+    assert!(m.plan.blocked.is_empty());
+    assert!(c.did(|| Things::Furni.paint(&Paint::new().hide())));
+    assert!(!c.did(|| items[0].move_to((4, 4))));
+    c.open(EasyBuild::PANEL).click("Edit selection");
+    c.wait(Duration::from_millis(350));
+    assert_eq!(c.plugin().mover.selected.len(), 5_001);
+    assert!(c.plugin().mover.ghosts.is_empty());
+    assert!(c.plugin().mover.paints.values().all(|&p| p == SELECTED));
 }
 
 #[test]
@@ -673,7 +807,6 @@ fn toggling_the_stacker_replaces_red_with_a_ghost_and_back() {
     c.open(EasyBuild::PANEL)
         .click("Adjust position")
         .toggle("Use stacker")
-        .click("Show sliders")
         .slide("X", 1);
     assert!(c.plugin().mover.plan.blocked.contains_key(&f.id));
     c.open(EasyBuild::PANEL).toggle("Use stacker");
@@ -973,7 +1106,7 @@ fn switching_from_a_pinned_move_copies_original_positions_and_never_moves_items(
 }
 
 #[test]
-fn oversized_copy_stays_intact_when_move_cannot_preview_it() {
+fn large_selection_survives_switching_between_save_move_and_pickup() {
     let items: Vec<_> = (1..=301).map(|id| lamp(id, 3, 4, 0.)).collect();
     let mut c = room(&items);
     let panel = EasyBuild::PANEL;
@@ -984,8 +1117,11 @@ fn oversized_copy_stays_intact_when_move_cannot_preview_it() {
     c.click_tile((3, 4));
     assert_eq!(c.plugin().mover.selected.len(), 301);
     c.open(panel).tab("Build tools").click("nav_move");
-    assert!(c.plugin().mover.selected.is_empty());
-    assert!(!c.open(panel).shows("Adjust position"));
+    assert_eq!(c.plugin().mover.selected.len(), 301);
+    assert!(c.open(panel).shows("Adjust position"));
+    c.open(panel).click("nav_pickup");
+    assert_eq!(c.plugin().mover.selected.len(), 301);
+    assert!(c.open(panel).shows("Preview pickup"));
     c.open(panel).tab("Presets").click("nav_save");
     assert_eq!(c.plugin().mover.selected.len(), 301);
     assert!(c.open(panel).shows("Save selection"));
@@ -1025,7 +1161,6 @@ fn shared_settings_keep_the_move_preview_and_restore_the_active_tab() {
     let panel = EasyBuild::PANEL;
     c.open(panel)
         .click("Adjust position")
-        .click("Show sliders")
         .slide("X", 1)
         .click("Settings");
     c.open(panel).toggle("Show ghosts");
@@ -1049,7 +1184,6 @@ fn reopening_build_does_not_cancel_a_move_preview_but_switching_tools_does() {
     pick(&mut c, &f);
     c.open(EasyBuild::PANEL)
         .click("Adjust position")
-        .click("Show sliders")
         .slide("X", 1);
     c.close(EasyBuild::PANEL);
     c.command(":ezbuilder");
@@ -1073,7 +1207,6 @@ fn confirmed_move_keeps_the_mover_in_charge_until_completion() {
     c.open(EasyBuild::PANEL)
         .click("Adjust position")
         .toggle("Use stacker")
-        .click("Show sliders")
         .slide("X", 1)
         .click("Move here");
     c.say_yes();
@@ -1123,7 +1256,197 @@ fn key(c: &mut Client<EasyBuild>, file: &str) -> (Tile, i32, i32) {
 }
 
 #[test]
-fn adjust_follows_pointer_immediately_until_pinned_and_does_not_move_real_items() {
+fn area_handles_wait_for_adjust_position_then_work_before_any_destination() {
+    let panel = EasyBuild::PANEL;
+    for (axis, button, end, expected) in [
+        (0, (7, 5), (8, 8), (1, 0, 0)),
+        (1, (5, 7), (8, 8), (0, 1, 0)),
+        (2, (3, 3), (2, 2), (0, 0, 100)),
+    ] {
+        let items = [lamp(1, 5, 5, 0.), lamp(2, 7, 5, 0.)];
+        let mut c = room(&items);
+        for item in &items {
+            let t = item.tile.unwrap();
+            preview(
+                &mut c,
+                item,
+                (t.x + expected.0, t.y + expected.1),
+                expected.2 as f32 / 100.,
+            );
+        }
+        start(&mut c);
+        c.open(panel).pick("Multi-select", "Area");
+        c.click_tile((5, 5));
+        c.click_tile((7, 5));
+        assert_eq!(c.plugin().mover.mode, Mode::AreaReady);
+        assert!(c.plugin().timer.is_stopped());
+        assert!(
+            c.drawn()
+                .iter()
+                .all(|m| matches!(m.drawing, plugins::overlay::Drawing::Tile { .. }))
+        );
+        c.open(panel).click("Adjust position");
+        assert_eq!(c.plugin().mover.mode, Mode::Adjust);
+        assert_eq!(mouse_tip(&mut c), Some(100));
+        for file in ["key-x.png", "key-y.png", "key-z.png"] {
+            assert_eq!(key(&mut c, file).0, Tile::from((5, 5)));
+        }
+        assert!(c.plugin().mover.ghosts.is_empty());
+        if axis == 0 {
+            // The X handle is directly over the second item.
+            pick(&mut c, &items[1]);
+        } else {
+            assert!(c.click_tile(button).is_cancelled());
+        }
+        assert!(matches!(c.plugin().mover.mode, Mode::Axis(i, ..) if i == axis));
+        assert_eq!(mouse_tip(&mut c), None);
+        c.click_tile(end);
+        assert_eq!(mouse_tip(&mut c), None);
+        let m = &c.plugin().mover;
+        assert_eq!((m.offset.x, m.offset.y, m.offset.cm), expected);
+        assert_eq!(m.ghosts.len(), 2);
+        assert!(!c.done().iter().any(|a| a.contains("Furniture.move_to")));
+    }
+}
+
+#[test]
+fn area_corner_overlapping_a_future_handle_still_selects_and_edit_hides_handles() {
+    use plugins::overlay::Drawing;
+    let f = lamp(1, 7, 7, 2.);
+    let other = lamp(2, 7, 5, 0.);
+    let mut c = room(&[f, other.clone()]);
+    c.when(|| Room.height((7, 7)), Some(3.));
+    start(&mut c);
+    c.open(EasyBuild::PANEL).pick("Multi-select", "Area");
+    c.click_tile((6, 6));
+    c.click_tile((8, 8));
+    // The projected X handle of (7,7,2) would be over (7,5,0).
+    pick(&mut c, &other);
+    assert_eq!(c.plugin().mover.mode, Mode::Area(Some((7, 5).into())));
+    c.open(EasyBuild::PANEL).click("Adjust position");
+    assert_eq!(key(&mut c, "key-z.png"), ((7, 7).into(), 0, -32));
+    c.open(EasyBuild::PANEL).click("Edit selection");
+    assert_eq!(mouse_tip(&mut c), None);
+    assert!(
+        c.drawn()
+            .iter()
+            .all(|m| !matches!(m.drawing, Drawing::Image(_)))
+    );
+}
+
+fn mouse_tip(c: &mut Client<EasyBuild>) -> Option<u8> {
+    c.drawn().iter().find_map(|m| match &m.drawing {
+        plugins::overlay::Drawing::Text { text, .. } if text.starts_with("Click an axis") => {
+            Some(m.opacity)
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn move_mouse_hint_fades_once_and_leaves_the_handles_in_place() {
+    let f = lamp(1, 7, 7, 0.);
+    let mut c = room(std::slice::from_ref(&f));
+    start(&mut c);
+    pick(&mut c, &f);
+    let panel = EasyBuild::PANEL;
+    assert_eq!(mouse_tip(&mut c), None);
+    c.open(panel).click("Adjust position");
+    assert_eq!(mouse_tip(&mut c), Some(100));
+    c.wait(Duration::from_millis(1500));
+    c.open(panel).story();
+    c.wait(Duration::from_millis(1100));
+    assert!(matches!(mouse_tip(&mut c), Some(1..=99)));
+    c.wait(Duration::from_millis(500));
+    assert_eq!(mouse_tip(&mut c), None);
+    assert_eq!(key(&mut c, "key-x.png").0, Tile::from((7, 7)));
+    c.open(panel)
+        .click("Edit selection")
+        .click("Adjust position");
+    assert_eq!(mouse_tip(&mut c), Some(100));
+    c.click_tile((7, 7));
+    assert_eq!(mouse_tip(&mut c), None);
+    c.open(panel).click("Cancel move");
+    assert!(c.drawn().is_empty());
+}
+
+#[test]
+fn move_panel_opens_with_sliders_and_keeps_stack_details_behind_advanced() {
+    let f = lamp(7, 3, 4, 0.);
+    let mut c = room(&[f.clone(), helper()]);
+    start(&mut c);
+    pick(&mut c, &f);
+    let p = EasyBuild::PANEL;
+    c.click_tile((3, 4));
+    let normal = c.open(p).story();
+    assert!(normal.contains("Hide sliders") && normal.contains("Advanced"));
+    for text in [
+        "Pick stack tile",
+        "Auto · spare",
+        "Choose a new position",
+        "Click a tile or use your Move shortcuts",
+    ] {
+        assert!(!normal.contains(text), "{normal}");
+    }
+    c.open(p).click("Hide sliders");
+    assert!(c.open(p).shows("Show sliders"));
+    c.open(p).click("Show sliders").click("Advanced");
+    assert!(c.open(p).shows("Pick stack tile"));
+    c.open(p).click("Pick stack tile");
+    assert_eq!(c.plugin().mover.mode, Mode::Helper);
+    c.open(p).click("Hide advanced");
+    assert_eq!(c.plugin().mover.mode, Mode::Adjust);
+    assert!(!c.open(p).shows("Pick stack tile"));
+    c.open(p).click("Advanced").click("Pick stack tile");
+    pick(&mut c, &helper());
+    assert_eq!(c.plugin().mover.helper.as_ref().unwrap().id, helper().id);
+    c.open(p).click("Hide sliders").click("Cancel move");
+    assert!(c.plugin().mover.selected.is_empty());
+    assert!(!c.plugin().mover.running());
+    assert!(!c.done().iter().any(|a| a.contains("Furniture.move_to")));
+    start(&mut c);
+    pick(&mut c, &f);
+    c.click_tile((3, 4));
+    assert!(c.open(p).shows("Hide sliders"));
+    assert!(!c.open(p).shows("Pick stack tile"));
+}
+
+#[test]
+fn move_preview_links_precede_the_two_buttons_and_cancel_clears_the_preview() {
+    let f = lamp(7, 3, 4, 0.);
+    let mut c = room(std::slice::from_ref(&f));
+    preview(&mut c, &f, (4, 4), 0.);
+    start(&mut c);
+    pick(&mut c, &f);
+    let p = EasyBuild::PANEL;
+    c.click_tile((4, 4));
+    let normal = c.open(p).story();
+    let labels = [
+        "Hover to move",
+        "Reset",
+        "Edit selection",
+        "Move here",
+        "Cancel move",
+    ];
+    let indices = labels.map(|label| normal.find(label).unwrap_or_else(|| panic!("{normal}")));
+    assert!(indices.windows(2).all(|pair| pair[0] < pair[1]), "{normal}");
+    assert!(!normal.contains("First tile") && !normal.contains("Stop keeps confirmed moves"));
+    c.open(p).click("Hover to move");
+    assert_eq!(c.plugin().mover.mode, Mode::Aim);
+    c.open(p).click("Use axes to move");
+    assert_eq!(c.plugin().mover.mode, Mode::Adjust);
+    c.open(p).click("Reset");
+    assert_eq!(c.plugin().mover.offset.x, 0);
+    c.open(p).slide("X", 1);
+    assert_eq!(c.plugin().mover.ghosts.len(), 1);
+    c.open(p).click("Cancel move");
+    assert!(c.plugin().mover.ghosts.is_empty());
+    assert!(c.plugin().mover.selected.is_empty());
+    assert!(!c.did(|| f.move_to((4, 4))));
+}
+
+#[test]
+fn adjust_starts_pinned_until_hover_to_move_and_does_not_move_real_items() {
     let items = [lamp(1, 3, 4, 0.), lamp(2, 4, 4, 0.)];
     let mut c = room(&items);
     preview(&mut c, &items[0], (7, 6), 0.);
@@ -1135,6 +1458,12 @@ fn adjust_follows_pointer_immediately_until_pinned_and_does_not_move_real_items(
     c.when(|| Pointer.tile(), Some((7, 6).into()));
     c.open(EasyBuild::PANEL).click("Adjust position");
     c.wait(TICK);
+    assert_eq!(c.plugin().mover.mode, Mode::Adjust);
+    assert_eq!(key(&mut c, "key-x.png").0, Tile::from((3, 4)));
+    assert!(c.plugin().mover.ghosts.is_empty());
+    c.open(EasyBuild::PANEL).click("Hover to move");
+    assert_eq!(mouse_tip(&mut c), None);
+    c.wait(TICK);
     assert_eq!(c.plugin().mover.mode, Mode::Aim);
     assert_eq!(c.plugin().mover.ghosts.len(), 2);
     assert_eq!(c.plugin().mover.offset.x, 4);
@@ -1144,10 +1473,10 @@ fn adjust_follows_pointer_immediately_until_pinned_and_does_not_move_real_items(
     c.wait(TICK);
     assert_eq!(c.plugin().mover.offset.x, 4);
     assert_eq!(key(&mut c, "key-x.png").0, Tile::from((7, 6)));
-    c.open(EasyBuild::PANEL).click("Pick destination");
+    c.open(EasyBuild::PANEL).click("Hover to move");
     c.wait(TICK);
     assert_eq!(c.plugin().mover.offset.x, 7);
-    c.open(EasyBuild::PANEL).click("Pin preview");
+    c.open(EasyBuild::PANEL).click("Use axes to move");
     assert_eq!(c.plugin().mover.mode, Mode::Adjust);
     assert!(!c.done().iter().any(|a| a.contains("Furniture.move_to")));
 }
@@ -1162,9 +1491,7 @@ fn raised_buttons_share_the_selected_plane_at_all_zoom_levels_without_painting_t
     c.when(|| Room.height((10, 12)), Some(0.));
     start(&mut c);
     pick(&mut c, &f);
-    c.open(EasyBuild::PANEL)
-        .click("Adjust position")
-        .click("Pin preview");
+    c.open(EasyBuild::PANEL).click("Adjust position");
     for (zoom, pixels) in [
         (Zoom::Half, 16),
         (Zoom::Normal, 32),
@@ -1202,9 +1529,7 @@ fn elevated_y_button_grabs_the_floor_behind_it_and_tracks_one_axis_on_steps() {
     preview(&mut c, &f, (9, 10), 4.);
     start(&mut c);
     pick(&mut c, &f);
-    c.open(EasyBuild::PANEL)
-        .click("Adjust position")
-        .click("Pin preview");
+    c.open(EasyBuild::PANEL).click("Adjust position");
     // The projected Y control is (9,11,4), seen over (5,7,0).
     c.click_tile((5, 7));
     assert!(matches!(c.plugin().mover.mode, Mode::Axis(1, ..)));
@@ -1231,10 +1556,7 @@ fn move_starts_with_a_stacker_for_both_destination_paths() {
         if direct {
             c.click_tile((4, 4));
         } else {
-            c.open(panel)
-                .click("Adjust position")
-                .click("Show sliders")
-                .slide("X", 1);
+            c.open(panel).click("Adjust position").slide("X", 1);
         }
         let m = &c.plugin().mover;
         assert!(m.offset.stack);
@@ -1262,7 +1584,6 @@ fn move_rate_controls_the_confirmed_operation_only() {
     c.open(panel)
         .click("Adjust position")
         .toggle("Use stacker")
-        .click("Show sliders")
         .slide("X", 1)
         .click("Move here");
     c.say_yes();
@@ -1282,7 +1603,6 @@ fn z_adjustments_follow_ghost_height_instead_of_the_live_stack() {
     pick(&mut c, &f);
     c.open(EasyBuild::PANEL)
         .click("Adjust position")
-        .click("Show sliders")
         .slide("Z", 2.25);
     assert_eq!(key(&mut c, "key-x.png").2, 56);
     assert_eq!(key(&mut c, "key-y.png").2, 56);
@@ -1368,10 +1688,7 @@ fn signed_offsets_accept_centimetres_and_sync_with_arrow_keys() {
     preview(&mut c, &f, (5, 6), 1.01);
     start(&mut c);
     pick(&mut c, &f);
-    c.open(EasyBuild::PANEL)
-        .click("Adjust position")
-        .click("Show sliders")
-        .click("+");
+    c.open(EasyBuild::PANEL).click("Adjust position").click("+");
     assert_eq!(c.plugin().mover.offset.cm, 1);
     assert_eq!(c.plugin().mover.plan.moves[0].height, 1.01);
     c.open(EasyBuild::PANEL)
@@ -1785,10 +2102,7 @@ fn move_reuses_both_spares_across_two_narrow_sections() {
     for f in &items {
         pick(&mut c, f);
     }
-    c.open(panel)
-        .click("Adjust position")
-        .click("Show sliders")
-        .slide("X", 1);
+    c.open(panel).click("Adjust position").slide("X", 1);
     c.open(panel).click("Move here");
     c.say_yes();
     let wait = Duration::from_secs(1);
@@ -1881,10 +2195,7 @@ fn move_rolls_directly_onto_bare_floor_and_delays_the_spare_until_state_matches(
     start(&mut c);
     pick(&mut c, &a);
     pick(&mut c, &roller);
-    c.open(panel)
-        .click("Adjust position")
-        .click("Show sliders")
-        .slide("X", 1);
+    c.open(panel).click("Adjust position").slide("X", 1);
     assert_eq!(c.plugin().mover.plan.moves[0].id, roller.id);
     c.open(panel).click("Move here");
     c.say_yes();
@@ -1918,15 +2229,15 @@ fn move_rolls_directly_onto_bare_floor_and_delays_the_spare_until_state_matches(
 
 #[test]
 fn unstackable_move_rechecks_empty_ground_even_for_a_zero_height_rug() {
-    let mut water = lamp(1, 3, 4, 0.);
-    water.class.code = "bw_water_1".into();
+    let mut roller = lamp(1, 3, 4, 0.);
+    roller.class.code = "hc_rllr".into();
     let rug = lamp(2, 4, 4, 0.);
-    let mut c = room(std::slice::from_ref(&water));
-    let selected = sel(std::slice::from_ref(&water));
+    let mut c = room(std::slice::from_ref(&roller));
+    let selected = sel(std::slice::from_ref(&roller));
     for stack in [true, false] {
         let plan = plan::build(
             &selected,
-            &[water.clone(), rug.clone()],
+            &[roller.clone(), rug.clone()],
             Offset {
                 x: 1,
                 stack,
@@ -1937,21 +2248,21 @@ fn unstackable_move_rechecks_empty_ground_even_for_a_zero_height_rug() {
             None,
         )
         .unwrap();
-        assert!(plan.blocked.contains_key(&water.id));
+        assert!(plan.blocked.contains_key(&roller.id));
     }
-    preview(&mut c, &water, (4, 4), 0.);
+    preview(&mut c, &roller, (4, 4), 0.);
     c.open(EasyBuild::PANEL)
         .click("Settings")
         .pick("Stacking", "Drop a spare")
         .click("Done");
     start(&mut c);
-    pick(&mut c, &water);
+    pick(&mut c, &roller);
     c.click_tile((4, 4));
     c.open(EasyBuild::PANEL).click("Move here");
     c.say_yes();
-    c.when(|| Furniture.all(), vec![water.clone(), rug]);
+    c.when(|| Furniture.all(), vec![roller.clone(), rug]);
     c.wait(Duration::from_secs(1));
-    assert!(!c.did(|| water.move_to((4, 4))));
+    assert!(!c.did(|| roller.move_to((4, 4))));
     assert!(c.open(EasyBuild::PANEL).shows("Move paused"));
     c.open(EasyBuild::PANEL).click("Stop moving");
     c.wait(TICK);
@@ -2061,6 +2372,31 @@ fn move_spare_waits_for_receipts_then_picks_up_only_its_own_tile() {
         c.wait(TICK);
         assert!(!c.plugin().mover.running());
     }
+}
+
+#[test]
+fn move_timeout_allows_placing_a_tile_and_does_not_repeat_the_request() {
+    let panel = EasyBuild::PANEL;
+    let mut c = confirm_stacked(&[OwnedFurni {
+        id: -2,
+        class: helper().class,
+        ..Default::default()
+    }]);
+    assert!(
+        c.open(panel)
+            .shows("Waiting for an inventory stack tile at (1, 1)")
+    );
+    c.wait(Duration::from_secs(9));
+    assert!(c.open(panel).shows("No inventory stack tile was confirmed"));
+    assert!(!c.click_tile((1, 1)).is_cancelled());
+    c.wait(Duration::from_secs(2));
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("Inventory.place_at"))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -2566,7 +2902,7 @@ fn lab_ui_replace_area_pattern_hides_only_matching_originals() {
         .toggle("Whole room")
         .click("Pick original type");
     pick(&mut c, &items[0]);
-    c.open(panel).click("Area");
+    c.open(panel).pick("Replace in", "Area");
     c.click_tile((3, 3));
     c.click_tile((2, 2));
     assert!(c.open(panel).story().contains("1 matched"));
@@ -2581,7 +2917,7 @@ fn lab_ui_replace_area_pattern_hides_only_matching_originals() {
         assert!(PATTERN.tint.is_some());
     }
     assert_eq!(c.plugin().mover.paints.len(), 5);
-    let job = c.plugin().mover.replacement().unwrap();
+    let job = c.plugin().mover.replacement(&c.plugin().data).unwrap();
     assert_eq!(job.originals, [items[0].clone()]);
     assert_eq!(job.origin, Tile::from((2, 2)));
     let data: crate::preset::Preset = serde_json::from_slice(&job.bytes).unwrap();
@@ -2623,7 +2959,11 @@ fn lab_ui_replace_area_pattern_hides_only_matching_originals() {
     assert!(clears(&c) > before);
     assert!(c.open(panel).story().contains("4 per original"));
     assert_eq!(
-        c.plugin().mover.replacement().unwrap().originals,
+        c.plugin()
+            .mover
+            .replacement(&c.plugin().data)
+            .unwrap()
+            .originals,
         job.originals
     );
     c.open(panel).click("Preview replacements");
@@ -2640,7 +2980,7 @@ fn lab_ui_replace_area_pattern_hides_only_matching_originals() {
     c.open(panel)
         .tab("Build tools")
         .click("nav_replace")
-        .click("Area");
+        .pick("Replace in", "Area");
     c.click_tile((2, 2));
     c.click_tile((3, 3));
     c.open(panel).click("Pick original type");
@@ -2664,6 +3004,59 @@ fn lab_ui_replace_area_pattern_hides_only_matching_originals() {
 }
 
 #[test]
+fn replace_picker_allows_dropping_a_carried_stack_tile() {
+    let item = lamp(1, 2, 2, 0.);
+    let mut c = room(std::slice::from_ref(&item));
+    let p = EasyBuild::PANEL;
+    c.open(p)
+        .tab("Build tools")
+        .click("nav_replace")
+        .pick("Replace in", "Items");
+    for tile in [
+        Carried::Furni(helper().class),
+        Carried::Lent {
+            class: helper().class,
+            color: None,
+        },
+    ] {
+        c.when(|| Inventory.carried(), Some(tile));
+        assert!(!c.click_tile((1, 1)).is_cancelled());
+        assert!(
+            !c.happens(DoubleClick::new(
+                Target::Furni(item.clone()),
+                item.tile,
+                Held::default()
+            ))
+            .is_cancelled()
+        );
+    }
+    c.when(|| Inventory.carried(), None);
+    pick(&mut c, &item);
+    assert!(c.open(p).shows("1 item selected"));
+}
+
+#[test]
+fn replace_target_radios_start_off_and_release_room_clicks_when_toggled_off() {
+    let item = lamp(1, 2, 2, 0.);
+    let mut c = room(std::slice::from_ref(&item));
+    let p = EasyBuild::PANEL;
+    c.open(p).tab("Build tools").click("nav_replace");
+    assert!(!c.plugin().mover.capturing());
+    assert!(!c.click_tile((1, 1)).is_cancelled());
+    c.open(p).pick("Replace in", "Items");
+    assert!(c.plugin().mover.capturing());
+    pick(&mut c, &item);
+    c.open(p).pick("Replace in", "Items");
+    assert!(!c.plugin().mover.capturing());
+    assert!(!c.click_tile((1, 1)).is_cancelled());
+    c.open(p).pick("Replace in", "Area");
+    assert!(c.click_tile((1, 1)).is_cancelled());
+    c.open(p).pick("Replace in", "Area");
+    assert!(!c.plugin().mover.capturing());
+    assert!(!c.click_tile((2, 2)).is_cancelled());
+}
+
+#[test]
 fn lab_ui_replace_empty_selection_never_falls_back_to_room() {
     let items = [lamp(1, 2, 2, 1.), lamp(2, 3, 3, 0.)];
     let mut c = room(&items);
@@ -2677,17 +3070,21 @@ fn lab_ui_replace_empty_selection_never_falls_back_to_room() {
     pick(&mut c, &items[0]);
     c.open(p).click("Pick items");
     pick(&mut c, &items[1]);
-    assert!(c.plugin().mover.replacement().is_err());
-    c.open(p).click("Items");
+    assert!(c.plugin().mover.replacement(&c.plugin().data).is_err());
+    c.open(p).pick("Replace in", "Items");
     pick(&mut c, &items[0]);
     assert_eq!(
-        c.plugin().mover.replacement().unwrap().originals,
+        c.plugin()
+            .mover
+            .replacement(&c.plugin().data)
+            .unwrap()
+            .originals,
         [items[0].clone()]
     );
-    c.open(p).click("Area");
+    c.open(p).pick("Replace in", "Area");
     c.click_tile((8, 8));
     c.click_tile((9, 9));
-    assert!(c.plugin().mover.replacement().is_err());
+    assert!(c.plugin().mover.replacement(&c.plugin().data).is_err());
     c.open(p).click("Preview replacements");
     assert!(c.plugin().importing.is_none());
 }
@@ -2707,6 +3104,8 @@ fn lab_ui_replace_room_keeps_sample_rotation_and_color_at_each_original_height()
     items[3].class.code = "table".into();
     items[3].direction = Direction::West;
     let mut c = room(&items);
+    c.when(|| Furniture.states("panel_recolorable"), (0..=7).collect());
+    c.when(|| Furniture.states("table"), (0..=7).collect());
     let red = Color::rgb(251, 10, 40);
     for (f, color) in items
         .iter()
@@ -2729,7 +3128,7 @@ fn lab_ui_replace_room_keeps_sample_rotation_and_color_at_each_original_height()
     for f in &items[2..] {
         pick(&mut c, f);
     }
-    let job = c.plugin().mover.replacement().unwrap();
+    let job = c.plugin().mover.replacement(&c.plugin().data).unwrap();
     let data: crate::preset::Preset = serde_json::from_slice(&job.bytes).unwrap();
     assert_eq!(job.origin, Tile::from((2, 3)));
     assert_eq!(
@@ -2748,6 +3147,42 @@ fn lab_ui_replace_room_keeps_sample_rotation_and_color_at_each_original_height()
     assert_eq!(data.recolorables[0]["red"], "255");
     assert_eq!(data.recolorables[1]["furniId"], 4);
     assert_eq!(data.recolorables[1]["red"], "255");
+}
+
+#[test]
+fn replacement_rejects_an_unstackable_sample_while_water_and_gates_are_normal() {
+    for code in [
+        "hc_rllr",
+        "pet_breeding_cat",
+        "bw_water_2",
+        "bw_water_1",
+        "fball_gate",
+    ] {
+        let old = lamp(1, 3, 4, 0.);
+        let mut sample = lamp(2, 7, 8, 0.);
+        sample.class.code = code.into();
+        let mut c = room(&[old.clone(), sample.clone()]);
+        c.when(|| Furniture.color(sample.id), None);
+        c.when(|| Wired.can_edit(), true);
+        start(&mut c);
+        pick(&mut c, &old);
+        c.open(EasyBuild::PANEL)
+            .click("Expand tools")
+            .click("nav_replace");
+        pick(&mut c, &sample);
+        if matches!(code, "hc_rllr" | "pet_breeding_cat") {
+            let story = c.open(EasyBuild::PANEL).story();
+            assert!(
+                story.contains(&format!("Cannot replace with {code} at (3, 4)")),
+                "{story}"
+            );
+            assert!(story.contains("empty, level floor"));
+            assert!(c.plugin().importing.is_none());
+        } else {
+            assert!(c.plugin().importing.is_some(), "{code}");
+        }
+        assert!(!c.did(|| Furniture.pick_up(old.id)));
+    }
 }
 
 #[test]
@@ -2773,7 +3208,7 @@ fn lab_ui_replacement_picker_prepares_two_ghosts_at_source_height() {
     for f in &items[1..] {
         pick(&mut c, f);
     }
-    let job = c.plugin().mover.replacement().unwrap();
+    let job = c.plugin().mover.replacement(&c.plugin().data).unwrap();
     let data: crate::preset::Preset = serde_json::from_slice(&job.bytes).unwrap();
     assert_eq!(job.origin, Tile::from((3, 3)));
     assert_eq!(data.furni.len(), 2);
@@ -2905,6 +3340,7 @@ fn profile_ui_lab_overlay_repaint() {
     c.click_tile((17, 23));
     assert_eq!(c.plugin().mover.selected.len(), 300);
     let mut samples = Vec::new();
+    assert_eq!(painted(&mut c).len(), 300);
     assert_eq!(c.drawn().len(), 300);
     for _ in 0..7 {
         let start = Instant::now();
@@ -2934,7 +3370,8 @@ fn lab_ui_large_selection_bounds_and_refreshes_overlay() {
     let p = EasyBuild::PANEL;
     c.open(p).click("Expand tools").click("Whole room");
     assert_eq!(c.plugin().mover.selected.len(), 1200);
-    assert_eq!(c.drawn().len(), 300);
+    assert_eq!(c.plugin().mover.paints.len(), 1200);
+    assert_eq!(c.drawn().len(), 400); // Tile overlay only.
     c.open(p).pick("Multi-select", "Area");
     c.click_tile((1, 1));
     c.when(|| Pointer.tile(), Some((18, 18).into()));
@@ -3038,6 +3475,42 @@ fn selections_use_local_ninety_percent_tint_and_clear_on_removal() {
 }
 
 #[test]
+fn early_pickup_matches_pattern_indices_even_when_placement_order_changes() {
+    let mut old = [lamp(1, 2, 2, 0.), lamp(2, 3, 2, 0.)];
+    old[1].class.code = "hc_rllr".into();
+    let mut c = room(&old);
+    let mut job = Replacement {
+        room: Room.info().unwrap().id,
+        origin: (2, 2).into(),
+        bytes: vec![],
+        originals: old.to_vec(),
+        picked_early: Default::default(),
+        pending_pickup: None,
+    };
+    // The roller switched on before its turn, without moving.
+    let mut switched = old[1].clone();
+    switched.state += 1;
+    c.when(|| Furniture.with_id(old[1].id), Some(switched));
+    assert!(job.unchanged());
+    // Two pieces per original, placed out of order.
+    assert!(!job.ready_for_drop(3, 4).unwrap());
+    assert!(c.did(|| Furniture.pick_up(old[1].id)));
+    c.when(|| Furniture.with_id(old[1].id), None);
+    assert!(job.ready_for_drop(3, 4).unwrap());
+    assert!(job.ready_for_drop(0, 4).unwrap());
+    assert!(job.ready_for_drop(2, 4).unwrap());
+    assert_eq!(job.remaining(), 1);
+    assert!(job.unchanged());
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("Furniture.pick_up("))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn rechecks_each_replacement_before_the_next_pickup() {
     let old = [lamp(1, 2, 2, 0.), lamp(2, 3, 2, 0.)];
     let new = [lamp(3, 2, 2, 0.), lamp(4, 3, 2, 0.)];
@@ -3053,6 +3526,8 @@ fn rechecks_each_replacement_before_the_next_pickup() {
         origin: (2, 2).into(),
         bytes: vec![],
         originals: old.to_vec(),
+        picked_early: Default::default(),
+        pending_pickup: None,
     };
     let groups = BTreeMap::from([
         (old[0].id, vec![new[0].clone()]),

@@ -55,7 +55,7 @@ impl Mover {
             Mode::Area(Some(_)) => ("Area", "Now click the opposite corner."),
             Mode::AreaReady => (
                 "Area ready",
-                "Click a floor tile to preview the move or pick another corner on furniture.",
+                "Click furniture to start another area, or a floor tile to preview the move.",
             ),
             Mode::Items if self.tool == Tool::Move && !self.selected.is_empty() => (
                 "Items",

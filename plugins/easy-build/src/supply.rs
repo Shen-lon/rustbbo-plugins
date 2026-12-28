@@ -41,9 +41,9 @@ pub const SIZES: [(&str, &str); 6] = [
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    #[default]
     Owned,
     PreferOwned,
+    #[default]
     PreferClub,
     Club,
 }
@@ -58,10 +58,11 @@ pub struct Options {
 impl Source {
     pub fn parse(source: &str) -> Self {
         match SOURCES.iter().position(|v| *v == source) {
+            Some(0) => Source::Owned,
             Some(1) => Source::PreferOwned,
             Some(2) => Source::PreferClub,
             Some(3) => Source::Club,
-            _ => Source::Owned,
+            _ => Self::default(),
         }
     }
 

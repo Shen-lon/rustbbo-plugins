@@ -77,7 +77,7 @@ impl Mover {
         }
         self.mode = if self.tool != Tool::Move {
             Mode::Ready
-        } else if self.selected.is_empty() {
+        } else if self.candidates.is_empty() {
             Mode::Area(None)
         } else {
             Mode::AreaReady

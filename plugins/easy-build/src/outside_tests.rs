@@ -239,6 +239,7 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
         c.when(|| Camera.is_mirrored(), false);
         c.open(EasyBuild::PANEL)
             .click("Settings")
+            .pick("Furniture source", "Inventory only")
             .pick("Stacking", supply::NATURAL)
             .click("Done");
         c.when(|| Clipboard.read(), Some(fixture.to_string()));

@@ -11,6 +11,7 @@ fn prefer_club_keeps_four_by_four_after_floor_reload_with_only_two_in_inventory(
     let mut save = lamp();
     save["floorplan"] = json!({"map":SAVED_MAP,"origin":[3,4]});
     let mut c = room(save, &["lamp", "tile_stackmagic2"]);
+    c.builders_lend(FOUR);
     c.open(EasyBuild::PANEL)
         .click("Settings")
         .pick("Furniture source", "Prefer Builders' Club")
@@ -43,8 +44,14 @@ fn prefer_club_keeps_four_by_four_after_floor_reload_with_only_two_in_inventory(
     c.happens(floor_reply(PAD_MAP, -1));
     c.wait(Duration::from_secs(2));
     assert!(
-        c.did(|| Outgoing::BuildersClubPlaceRoomItem
-            .send((8i32, 23863i32, "", 1i32, 5i32, 0i32, false))),
+        c.did(|| Inventory.place_lent_at(
+            FOUR,
+            (1, 5),
+            FurniLook {
+                direction: Some(Direction::North),
+                ..Default::default()
+            }
+        )),
         "{:?}",
         c.done()
     );
@@ -732,6 +739,7 @@ fn custom_place_ui_offers_both_buttons_and_area_preview_controls() {
         assert!(c.open(panel).shows("Click a tile or enter X and Y."));
         assert!(!c.done().iter().any(|a| a.contains("UpdateFloorProperties")
             || a.contains("place_at")
+            || a.contains("place_lent_at")
             || a.contains("BuildersClubPlaceRoomItem")));
     }
 }

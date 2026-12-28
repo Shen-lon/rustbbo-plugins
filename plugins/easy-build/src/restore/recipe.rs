@@ -302,7 +302,7 @@ fn paste_order_ui_shows_saved_tiles_after_blocks_before_any_setup() {
             {"id":22,"className":"wf_xtra_var_time_util","location":{"x":2,"y":0}},
             {"id":23,"className":"wf_act_change_var_val","location":{"x":3,"y":0}},
             {"id":24,"className":"wf_trg_says_something","location":{"x":4,"y":0}},
-            {"id":25,"className":"val15_water","location":{"x":5,"y":0}},
+            {"id":25,"className":"sf_roller","location":{"x":5,"y":0}},
             {"id":26,"className":"wf_xtra_or_eval","location":{"x":6,"y":0}}
         ],
         "wired":{
@@ -325,7 +325,7 @@ fn paste_order_ui_shows_saved_tiles_after_blocks_before_any_setup() {
     assert_eq!(
         labels,
         [
-            "Placing val15_water",
+            "Placing sf_roller",
             "Placing bc_block_1_recolorable",
             "Placing wf_var_user",
             "Placing wf_xtra_var_time_util",

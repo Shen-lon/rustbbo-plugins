@@ -49,17 +49,32 @@ impl Mover {
         Some(Axes::new(at, height, self.offset.stack))
     }
 
-    pub(super) fn axis_at(&self, point: Tile) -> Option<usize> {
-        self.axes()?.hit(point)
+    pub(super) fn grab_axis(&mut self, tile: Tile) -> bool {
+        let point = floor_point(tile);
+        let Some(i) = self.axes().and_then(|axes| axes.hit(point)) else {
+            return false;
+        };
+        self.mouse_tip_until = None;
+        self.edits = Default::default();
+        self.mode = Mode::Axis(i, point, self.offset);
+        self.message.clear();
+        true
     }
 
-    pub(super) fn draw_axes(&self, over: &mut Overlay) {
+    pub(super) fn draw_axes(&self, over: &mut Overlay, tip: u8) {
         let active = match self.mode {
             Mode::Axis(i, ..) => Some(i),
             _ => None,
         };
         if let Some(axes) = self.axes() {
-            axes.draw(over, active);
+            let bottom = axes.draw(over, active);
+            if tip > 0 {
+                over.tile(axes.at)
+                    .text("Click an axis or a floor tile to preview the move.")
+                    .background(super::view::INK)
+                    .moved(0, bottom + 44)
+                    .opacity(tip);
+            }
         }
     }
 }
@@ -103,13 +118,17 @@ impl Axes {
         })
     }
 
-    pub(crate) fn draw(&self, over: &mut Overlay, active: Option<usize>) {
+    // Return the lowest button centre so a hint can sit below the controls,
+    // including when a wall or a mirrored camera reverses an arm.
+    pub(crate) fn draw(&self, over: &mut Overlay, active: Option<usize>) -> i32 {
         let unit = crate::markers::pixel_unit();
         let top = Room.height(self.at).unwrap_or_default();
         let base = ((top - self.height) * unit as f32).round() as i32;
+        let mut bottom = base;
         for &(i, delta) in &self.arms {
             let right = (delta.x - delta.y) * unit;
             let down = (delta.x + delta.y) * unit / 2;
+            bottom = bottom.max(base + down);
             let opacity = if active.is_some_and(|id| id != i) {
                 55
             } else {
@@ -148,5 +167,6 @@ impl Axes {
         over.tile(self.at)
             .image(image!("axis-hub.png"))
             .moved(0, base + 10);
+        bottom
     }
 }

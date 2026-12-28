@@ -14,6 +14,9 @@ impl Mover {
         if self.plan.moves.is_empty() || self.mode != Mode::Adjust {
             return;
         }
+        if self.queue_large(large::Purpose::Confirm) {
+            return;
+        }
         let current = match self.snapshot() {
             Ok(plan) => plan,
             Err(why) => {

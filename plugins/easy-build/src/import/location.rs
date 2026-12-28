@@ -181,7 +181,9 @@ impl Import {
     }
 
     pub fn choose(&mut self, target: &Target, under: Option<Tile>) -> bool {
-        if self.using_saved_position() || self.trigger_review {
+        // The manual stack tile prompt needs the client's normal room click.
+        // A confirmed job must not keep the preview's input capture alive.
+        if !self.in_preview() || self.trigger_review {
             return false;
         }
         if matches!(target, Target::Window | Target::Wall) {

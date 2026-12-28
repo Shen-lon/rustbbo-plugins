@@ -68,8 +68,8 @@ struct Surface {
     blocked: bool,
 }
 
-struct Board<'a> {
-    terrain: &'a Terrain,
+struct Board {
+    terrain: Terrain,
     // At a vacated square use only the furniture staying behind.
     from: BTreeMap<Tile, usize>,
     under: BTreeMap<Tile, Surface>,
@@ -81,13 +81,14 @@ struct Board<'a> {
     reads: usize,
 }
 
-impl<'a> Board<'a> {
+impl Board {
     fn floor(&mut self, t: Tile) -> Option<f32> {
         if let Some(value) = self.floor.get(&t) {
             return *value;
         }
         // Bound plugin calls even for a selection of oversized floor panels.
-        if self.reads >= 3800 {
+        if self.reads >= 3_800 {
+            self.reads += 1;
             return None;
         }
         self.reads += 1;
@@ -115,12 +116,12 @@ impl<'a> Board<'a> {
     fn new(
         selected: &Selection,
         all: &[Furni],
-        terrain: &'a Terrain,
+        terrain: &Terrain,
         door: Option<Tile>,
         stack: bool,
     ) -> Result<Self, String> {
         let mut b = Self {
-            terrain,
+            terrain: terrain.clone(),
             from: BTreeMap::new(),
             under: BTreeMap::new(),
             occupied: BTreeSet::new(),
@@ -130,21 +131,16 @@ impl<'a> Board<'a> {
             door,
             reads: 0,
         };
-        let mut cells = 0;
-        for f in selected.values() {
-            for at in footprint(f, f.tile.unwrap()) {
-                cells += 1;
-                if cells > 3000 {
-                    return Err("Select a smaller area to preview all the tiles.".into());
-                }
-                *b.from.entry(at).or_default() += 1;
-            }
-        }
+        // A stack tile supplies the surface. Without floor-only pieces no
+        // source occupancy index is needed, even for a whole room.
         let needs_bare = needs_bare_floor(selected);
-        // A stacker supplies its own surface. Only floor-only items still
-        // need to know about occupied cells in this mode.
         if stack && !needs_bare {
             return Ok(b);
+        }
+        for f in selected.values() {
+            for at in footprint(f, f.tile.unwrap()) {
+                *b.from.entry(at).or_default() += 1;
+            }
         }
         for f in all {
             let Some(t) = f
@@ -322,132 +318,204 @@ fn build_inner(
     door: Option<Tile>,
     targets: Option<&[Step]>,
 ) -> Result<Plan, String> {
-    let mut result = Plan::default();
-    let mut board = Board::new(selected, all, terrain, door, options.stack)?;
-    let base = selected
-        .values()
-        .map(|f| f.height)
-        .fold(f32::INFINITY, f32::min);
-    let mut order: Vec<_> = selected.values().collect();
-    let Some(pivot) = order.iter().copied().min_by_key(|f| {
-        let t = f.tile.unwrap();
-        (t.x + t.y, t.x)
-    }) else {
-        return Ok(result);
-    };
-    let origin = turned(pivot, options.turns);
-    let destination = options.to(pivot.tile.unwrap());
-    let mut orientations = BTreeMap::new();
-    // Translate the leading edge first. A group can slide one tile into its
-    // old footprint. At the same anchor, rebuild from the bottom up.
-    let lead = |f: &Furni| {
-        let a = f.tile.unwrap();
-        a.x * options.x + a.y * options.y
-    };
-    if let Some(steps) = targets {
-        order = steps.iter().map(|s| &selected[&s.id]).collect();
-    } else {
-        order.sort_by(|a, b| {
-            placement::floor_first(&b.class.code)
-                .cmp(&placement::floor_first(&a.class.code))
-                .then_with(|| lead(b).cmp(&lead(a)))
-                .then(a.tile.cmp(&b.tile))
-                .then_with(|| a.height.total_cmp(&b.height))
-                .then(a.id.cmp(&b.id))
+    let mut work = Builder::new(selected, all, options, terrain, door, targets)?;
+    work.advance(selected, helper, targets, usize::MAX)?;
+    Ok(work.result)
+}
+
+// A large preview keeps one ordered plan, including the surfaces left by
+// earlier items. Only the amount of work done per timer tick is bounded.
+pub(super) struct Builder {
+    board: Board,
+    base: f32,
+    options: Offset,
+    origin: Tile,
+    destination: Tile,
+    order: Vec<FurniId>,
+    next: usize,
+    orientations: BTreeMap<String, Vec<Direction>>,
+    common: Option<f32>,
+    pub(super) result: Plan,
+}
+
+impl Builder {
+    pub(super) fn new(
+        selected: &Selection,
+        all: &[Furni],
+        options: Offset,
+        terrain: &Terrain,
+        door: Option<Tile>,
+        targets: Option<&[Step]>,
+    ) -> Result<Self, String> {
+        let board = Board::new(selected, all, terrain, door, options.stack)?;
+        let base = selected
+            .values()
+            .map(|f| f.height)
+            .fold(f32::INFINITY, f32::min);
+        let pivot = selected.values().min_by_key(|f| {
+            let t = f.tile.unwrap();
+            (t.x + t.y, t.x)
         });
-    }
-    let mut common = None;
-    for (i, f) in order.into_iter().enumerate() {
-        let from = f.tile.unwrap();
-        let anchor = turned(f, options.turns);
-        let tile = Tile {
-            x: destination.x + anchor.x - origin.x,
-            y: destination.y + anchor.y - origin.y,
-        };
-        let mut direction = f.direction;
-        if options.turns != 0 {
-            let supported = orientations.entry(&f.class.code).or_insert_with(|| {
-                f.class
-                    .shape()
-                    .map(|shape| shape.directions)
-                    .unwrap_or_default()
-            });
-            let (w, h) = placement::dimensions(&f.class, f.direction);
-            let Some(to) =
-                placement::facing_after_turn(direction, options.turns, w == h, supported)
-            else {
-                result
-                    .blocked
-                    .insert(f.id, "This item cannot face that way.");
-                continue;
-            };
-            direction = to;
-        }
-        let (tile, direction, options) = if let Some(steps) = targets {
-            let s = &steps[i];
-            (
-                s.tile,
-                s.direction,
-                Offset {
-                    cm: (s.height * 100.).round() as i32 - (f.height * 100.).round() as i32,
-                    ..options
-                },
-            )
+        let origin = pivot.map_or((0, 0).into(), |f| turned(f, options.turns));
+        let destination = pivot.map_or((0, 0).into(), |f| options.to(f.tile.unwrap()));
+        let order = if let Some(steps) = targets {
+            steps.iter().map(|s| s.id).collect()
         } else {
-            (tile, direction, options)
-        };
-        if targets.is_none() && tile == from && direction == f.direction && !options.stack {
-            continue;
-        }
-        let height = match board.landing(f, tile, direction, options, base, helper) {
-            Ok(z) => z,
-            Err(why) => {
-                result.blocked.insert(f.id, why);
-                continue;
-            }
-        };
-        if tile == from && direction == f.direction && super::same_level(f.height, height) {
-            continue;
-        }
-        if placement::floor_first(&f.class.code) {
-            board.occupied.extend(cells(f, tile, direction));
-        }
-        if !options.stack {
-            // The height map is authoritative for the room as it is now.
-            // Predict the new surface from the class and this piece's old top.
-            let model = board.height(f);
-            let top = height + model.unwrap_or_default();
-            if top > 80.01 {
-                result.blocked.insert(f.id, "The stack would be too high.");
-                continue;
-            }
-            if options.flat && !super::same_level(*common.get_or_insert(height), height) {
-                result
-                    .blocked
-                    .insert(f.id, "A stack tile is needed to flatten this item.");
-                continue;
-            }
-            let on_top = model.is_some_and(|h| {
-                Room.height(from)
-                    .is_some_and(|v| placement::at_height(v, f.height + h))
+            // Translate the leading edge first. Compute the floor-only flag
+            // once per piece, even if sorting a very large selection.
+            let mut pieces: Vec<_> = selected
+                .values()
+                .map(|f| {
+                    let t = f.tile.unwrap();
+                    let lead = t.x * options.x + t.y * options.y;
+                    (
+                        !placement::floor_first(&f.class.code),
+                        std::cmp::Reverse(lead),
+                        t,
+                        f,
+                    )
+                })
+                .collect();
+            pieces.sort_unstable_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then(a.1.cmp(&b.1))
+                    .then(a.2.cmp(&b.2))
+                    .then_with(|| a.3.height.total_cmp(&b.3.height))
+                    .then(a.3.id.cmp(&b.3.id))
             });
-            let blocked = model.is_none()
-                || (if on_top { terrain.blocked(from) } else { None })
-                    .unwrap_or(f.class.can_sit || f.class.can_lie);
-            for t in cells(f, tile, direction) {
-                board.placed.insert(t, Surface { top, blocked });
+            pieces.into_iter().map(|(_, _, _, f)| f.id).collect()
+        };
+        Ok(Self {
+            board,
+            base,
+            options,
+            origin,
+            destination,
+            order,
+            next: 0,
+            orientations: BTreeMap::new(),
+            common: None,
+            result: Plan::default(),
+        })
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        selected: &Selection,
+        helper: Option<&Furni>,
+        targets: Option<&[Step]>,
+        budget: usize,
+    ) -> Result<bool, String> {
+        let (options, base, origin, destination) =
+            (self.options, self.base, self.origin, self.destination);
+        let (board, result, common, orientations) = (
+            &mut self.board,
+            &mut self.result,
+            &mut self.common,
+            &mut self.orientations,
+        );
+        board.reads = 0;
+        let end = self.order.len().min(self.next.saturating_add(budget));
+        for i in self.next..end {
+            let f = &selected[&self.order[i]];
+            let from = f.tile.unwrap();
+            let anchor = turned(f, options.turns);
+            let tile = Tile {
+                x: destination.x + anchor.x - origin.x,
+                y: destination.y + anchor.y - origin.y,
+            };
+            let mut direction = f.direction;
+            if options.turns != 0 {
+                let supported = orientations.entry(f.class.code.clone()).or_insert_with(|| {
+                    f.class
+                        .shape()
+                        .map(|shape| shape.directions)
+                        .unwrap_or_default()
+                });
+                let (w, h) = placement::dimensions(&f.class, f.direction);
+                let Some(to) =
+                    placement::facing_after_turn(direction, options.turns, w == h, supported)
+                else {
+                    result
+                        .blocked
+                        .insert(f.id, "This item cannot face that way.");
+                    continue;
+                };
+                direction = to;
             }
+            let (tile, direction, options) = if let Some(steps) = targets {
+                let s = &steps[i];
+                (
+                    s.tile,
+                    s.direction,
+                    Offset {
+                        cm: (s.height * 100.).round() as i32 - (f.height * 100.).round() as i32,
+                        ..options
+                    },
+                )
+            } else {
+                (tile, direction, options)
+            };
+            if targets.is_none() && tile == from && direction == f.direction && !options.stack {
+                continue;
+            }
+            let height = match board.landing(f, tile, direction, options, base, helper) {
+                Ok(z) => z,
+                Err(why) => {
+                    result.blocked.insert(f.id, why);
+                    continue;
+                }
+            };
+            if tile == from && direction == f.direction && super::same_level(f.height, height) {
+                continue;
+            }
+            if placement::floor_first(&f.class.code) {
+                board.occupied.extend(cells(f, tile, direction));
+            }
+            if !options.stack {
+                // The height map is authoritative for the room as it is now.
+                // Predict the new surface from the class and this piece's old top.
+                let model = board.height(f);
+                let top = height + model.unwrap_or_default();
+                if top > 80.01 {
+                    result.blocked.insert(f.id, "The stack would be too high.");
+                    continue;
+                }
+                if options.flat && !super::same_level(*common.get_or_insert(height), height) {
+                    result
+                        .blocked
+                        .insert(f.id, "A stack tile is needed to flatten this item.");
+                    continue;
+                }
+                let on_top = model.is_some_and(|h| {
+                    Room.height(from)
+                        .is_some_and(|v| placement::at_height(v, f.height + h))
+                });
+                let blocked = model.is_none()
+                    || (if on_top {
+                        board.terrain.blocked(from)
+                    } else {
+                        None
+                    })
+                    .unwrap_or(f.class.can_sit || f.class.can_lie);
+                for t in cells(f, tile, direction) {
+                    board.placed.insert(t, Surface { top, blocked });
+                }
+            }
+            if !board.from.is_empty() {
+                board.vacate(f, from);
+            }
+            result.moves.push(Step {
+                id: f.id,
+                tile,
+                height,
+                direction,
+            });
         }
-        board.vacate(f, from);
-        result.moves.push(Step {
-            id: f.id,
-            tile,
-            height,
-            direction,
-        });
+        if board.reads > 3_800 {
+            return Err("Select a smaller group or a smaller stack tile.".into());
+        }
+        self.next = end;
+        Ok(end == self.order.len())
     }
-    if board.reads >= 3800 {
-        return Err("Select a smaller group or a smaller stack tile.".into());
-    }
-    Ok(result)
 }

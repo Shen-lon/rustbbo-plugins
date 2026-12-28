@@ -4,18 +4,7 @@ use super::*;
 pub(crate) fn floor_first(code: &str) -> bool {
     matches!(
         code,
-        "bw_water_2"
-            | "bw_water_1"
-            | "hween_c15_sdwater"
-            | "val15_water"
-            | "jungle_c16_watertile"
-            | "jungle_c16_watertrap"
-            | "thai_c21_crystalwater"
-            | "bw_nt_water_2"
-            | "hween10_pond"
-            | "sunsetcafe_c20_shallow"
-            | "val13_water"
-            | "hc_rllr"
+        "hc_rllr"
             | "sf_roller"
             | "room_info15_roller"
             | "hblooza14_track"
@@ -24,7 +13,6 @@ pub(crate) fn floor_first(code: &str) -> bool {
             | "easter_c20_rapids"
             | "hween12_track_crl"
             | "hween12_track"
-            | "fball_gate"
             | "es_tile"
             | "bb_patch1"
             | "es_skating_ice"

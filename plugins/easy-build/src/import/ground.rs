@@ -1,5 +1,5 @@
 //! Floor-only previews must check whole rotated footprints. A rug at
-//! height zero can obstruct a water patch without changing Room.height.
+//! height zero can obstruct a roller without changing Room.height.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,7 +22,6 @@ impl Import {
 
     pub(super) fn check_ground(&mut self, info: &RoomInfo, origin: Tile) {
         if self.adjust.grounded.is_empty()
-            || self.replacement.is_some()
             || self.using_saved_position()
             || self.ground.checked == Some(origin)
         {
@@ -38,7 +37,12 @@ impl Import {
             for x in tile.x..tile.x + w {
                 for y in tile.y..tile.y + h {
                     let at = Tile { x, y };
-                    if occupied.contains(&at) {
+                    if occupied.contains(&at)
+                        || (self.replacement.is_some()
+                            && !Room
+                                .floor_height(at)
+                                .is_some_and(|z| placement::at_height(z, item.location.z)))
+                    {
                         blocked.insert(i);
                     }
                     if let Some(other) = reserved.insert(at, i) {

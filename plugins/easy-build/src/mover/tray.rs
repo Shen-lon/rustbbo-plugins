@@ -134,7 +134,6 @@ impl Mover {
             match change {
                 Change::Only => {
                     self.candidates.retain(|key, _| *key == id);
-                    self.edit.whole = false;
                     tray.page = 0;
                 }
                 Change::Remove => {

@@ -60,12 +60,11 @@ impl Draft {
         let (dx, dy) = (w + gap, h + gap);
         if w < 1
             || h < 1
-            || columns * rows > 300
             || dx * (columns - 1) + w > 64
             || dy * (rows - 1) + h > 64
             || rise * (columns - 1) > 8000
         {
-            return Err("Keep the grid within 64 × 64 tiles, 300 items and height 80.");
+            return Err("Keep the grid within 64 × 64 tiles and height 80.");
         }
         Ok(Grid {
             columns,
@@ -180,6 +179,11 @@ mod tests {
         assert_eq!((at.x, at.y, at.z), (2, 2, 0.5));
         assert_eq!(p.furni[5].rotation, 2);
         crate::plan::build(&p).unwrap();
+        d.columns = "20".into();
+        d.rows = "20".into();
+        let large = d.grid(&f).unwrap().layout(&f, None);
+        assert_eq!(large.furni.len(), 400);
+        crate::plan::build(&large).unwrap();
         d.columns = "64".into();
         d.rows = "64".into();
         assert!(d.grid(&f).is_err());

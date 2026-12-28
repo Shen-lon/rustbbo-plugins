@@ -3,9 +3,12 @@ use super::*;
 
 impl Mover {
     pub(super) fn clear_visuals(&mut self) {
+        self.mouse_tip_until = None;
         self.pending_filter = false;
         self.pending_paint = false;
-        if self.grouped_rules.is_some() || self.paints.len() > LIMIT {
+        self.next_ghost = None;
+        self.large = None;
+        if self.grouped_rules.is_some() || self.paints.len() > PAINT_LIMIT / 2 {
             self.clear_highlights();
         }
         if self.previewing_pickup() {
@@ -35,76 +38,80 @@ impl Mover {
 
     pub(super) fn render(&mut self) {
         self.marks.take();
-        let mut desired = BTreeMap::new();
-        let style = self.style.paint();
-        if let Some(paint) = style {
-            for step in self.plan.moves.iter().take(self.ghost_limit()) {
-                let f = &self.selected[&step.id];
-                desired.insert(
-                    f.id,
-                    f.class
-                        .ghost(step.tile)
-                        .direction(step.direction)
-                        .state(f.state)
-                        .height(step.height)
-                        .paint(paint),
-                );
-            }
-        }
-        self.ghosts.retain(|id, (handle, _)| {
-            let keep = desired.contains_key(id);
-            if !keep {
-                handle.remove();
-            }
-            keep
-        });
-        let overflow: std::collections::BTreeSet<_> = self
-            .plan
-            .moves
-            .iter()
-            .skip(self.ghost_limit())
-            .map(|s| s.id)
+        let mut paints: BTreeMap<_, _> = self
+            .selected
+            .keys()
+            .chain(self.edit.walls.keys().filter(|_| !self.mode.preview()))
+            .take(HIGHLIGHT_LIMIT)
+            .map(|&id| (id, SELECTED))
             .collect();
-        let ids: Vec<_> = self.selected.keys().copied().collect();
-        for id in ids {
-            let paint = if let Some(ghost) = desired.remove(&id) {
-                if let Some((handle, previous)) = self.ghosts.get_mut(&id) {
-                    if *previous != ghost {
-                        handle.change(&ghost);
-                        *previous = ghost;
-                    }
-                } else {
-                    self.ghosts.insert(id, (ghost.show(), ghost));
+        if self.style.paint().is_some() {
+            for step in &self.plan.moves {
+                if let Some(p) = paints.get_mut(&step.id) {
+                    *p = Paint::new().hide();
                 }
-                Paint::new().hide()
-            } else if style.is_some() && overflow.contains(&id) {
-                Paint::new().hide()
-            } else if self.plan.blocked.contains_key(&id) {
-                Paint::new()
-                    .show()
-                    .opacity(90)
-                    .tint(Color::rgb(255, 100, 100))
-                    .outline(RED)
-            } else {
-                SELECTED
-            };
-            self.paint(id, paint);
+            }
         }
-        if !self.mode.preview() {
-            for id in self
-                .edit
-                .walls
-                .keys()
-                .take(LIMIT)
-                .copied()
-                .collect::<Vec<_>>()
-            {
-                self.paint(id, SELECTED);
+        let red = Paint::new()
+            .show()
+            .opacity(90)
+            .tint(Color::rgb(255, 100, 100))
+            .outline(RED);
+        for id in self.plan.blocked.keys() {
+            if let Some(p) = paints.get_mut(id) {
+                *p = red;
+            }
+        }
+        if paints != self.paints {
+            self.highlight(paints);
+        }
+        // The host gives each callback a separate execution budget.
+        self.next_ghost = Some(0);
+        if !self.mode.preview() || self.selected.len() <= large::PER_TICK {
+            self.render_ghosts();
+        }
+    }
+
+    pub(super) fn render_ghosts(&mut self) {
+        let start = self.next_ghost.take().unwrap_or_default();
+        let limit = self.ghost_limit().min(self.plan.moves.len());
+        if start == 0 && !self.ghosts.is_empty() {
+            let ids: std::collections::BTreeSet<_> =
+                self.plan.moves.iter().take(limit).map(|s| s.id).collect();
+            self.ghosts.retain(|id, (handle, _)| {
+                let keep = ids.contains(id);
+                if !keep {
+                    handle.remove();
+                }
+                keep
+            });
+        }
+        let Some(paint) = self.style.paint() else {
+            return;
+        };
+        let end = limit.min(start + large::PER_TICK);
+        self.next_ghost = (end < limit).then_some(end);
+        for step in &self.plan.moves[start..end] {
+            let f = &self.selected[&step.id];
+            let ghost = f
+                .class
+                .ghost(step.tile)
+                .direction(step.direction)
+                .state(f.state)
+                .height(step.height)
+                .paint(paint);
+            if let Some((handle, previous)) = self.ghosts.get_mut(&step.id) {
+                if *previous != ghost {
+                    handle.change(&ghost);
+                    *previous = ghost;
+                }
+            } else {
+                self.ghosts.insert(step.id, (ghost.show(), ghost));
             }
         }
     }
 
-    fn checked_room(&self) -> Result<RoomInfo, String> {
+    pub(super) fn checked_room(&self) -> Result<RoomInfo, String> {
         Room.info()
             .filter(|r| Some(r.id) == self.room && r.can_build())
             .ok_or_else(|| "Room or building rights changed.".into())
@@ -118,7 +125,10 @@ impl Mover {
     }
 
     pub(super) fn preview_snapshot(&self) -> Result<Plan, String> {
-        if !self.offset.stack || plan::needs_bare_floor(&self.selected) {
+        if self.selected.len() > PAINT_LIMIT / 2
+            || !self.offset.stack
+            || plan::needs_bare_floor(&self.selected)
+        {
             return self.snapshot();
         }
         let info = self.checked_room()?;
@@ -134,7 +144,7 @@ impl Mover {
         self.plan_from(&info, &items)
     }
 
-    fn plan_from(&self, info: &RoomInfo, all: &[Furni]) -> Result<Plan, String> {
+    pub(super) fn validate_items(&self, all: &[Furni]) -> Result<(), String> {
         let helper = self.helper.as_ref().filter(|_| self.offset.stack);
         // Keep only the IDs needed for verification, even in a full room.
         let live: BTreeMap<_, _> = all
@@ -169,6 +179,12 @@ impl Mover {
         if helper.is_some_and(|f| live.get(&f.id).copied() != Some(f)) {
             return Err("The stack tile moved. Choose it again.".into());
         }
+        Ok(())
+    }
+
+    fn plan_from(&self, info: &RoomInfo, all: &[Furni]) -> Result<Plan, String> {
+        self.validate_items(all)?;
+        let helper = self.helper.as_ref().filter(|_| self.offset.stack);
         plan::build(
             &self.selected,
             all,
@@ -180,6 +196,10 @@ impl Mover {
     }
 
     pub(super) fn rebuild(&mut self) {
+        self.mouse_tip_until = None;
+        if self.queue_large(large::Purpose::Preview) {
+            return;
+        }
         // A drag only changes the target. Reuse an event-invalidated view of
         // the stationary floor. Apply still reads the complete live room.
         let current = if !self.offset.stack || plan::needs_bare_floor(&self.selected) {

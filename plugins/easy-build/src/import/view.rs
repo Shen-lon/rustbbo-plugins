@@ -23,8 +23,26 @@ impl Import {
                 crate::count(job.originals.len(), "item")
             ))
             .bold();
-            ui.text("Originals are picked up after all new items are verified.")
-                .small();
+            if self.stage == Stage::Ready
+                && let Some(&i) = self.ground.blocked.first()
+            {
+                let f = &self.preset.furni[i];
+                let at = (job.origin.x + f.location.x, job.origin.y + f.location.y).into();
+                ui.text(crate::mover::Replacement::floor_error(&f.class_name, at))
+                    .bold()
+                    .color(Color::rgb(157, 35, 37));
+                return;
+            }
+            if job
+                .originals
+                .iter()
+                .any(|f| placement::floor_first(&f.class.code))
+            {
+                ui.text("With pickup enabled, each unstackable original is picked up before its replacement. Other originals wait for verification.").small();
+            } else {
+                ui.text("Originals are picked up after all new items are verified.")
+                    .small();
+            }
             ui.text("Pickup is permanent and may break WIRED links.")
                 .small()
                 .color(Color::rgb(157, 35, 37));
@@ -252,6 +270,7 @@ impl Import {
                 }
                 if self.complete()
                     && let Some(job) = &self.replacement
+                    && job.remaining() > 0
                 {
                     ui.title("Review originals");
                     ui.text("Pickup is permanent and may break WIRED links.")
@@ -262,7 +281,7 @@ impl Import {
                     } else if ui
                         .button(format!(
                             "Pick up {}",
-                            crate::count(job.originals.len(), "original")
+                            crate::count(job.remaining(), "original")
                         ))
                         .clicked()
                     {
@@ -565,7 +584,11 @@ impl Import {
         if self.stopping_drop {
             ui.text("Waiting for the stack tile before stopping...");
         } else {
-            ui.text("Preparing the stack tile...");
+            if let Some(drop) = self.dropping.as_ref().filter(|d| d.sent()) {
+                ui.text(drop.stack_progress());
+            } else {
+                ui.text("Preparing the stack tile...");
+            }
             if ui.button("Stop pasting").clicked() {
                 if self.dropping.as_ref().is_some_and(Placement::sent) {
                     self.stopping_drop = true;

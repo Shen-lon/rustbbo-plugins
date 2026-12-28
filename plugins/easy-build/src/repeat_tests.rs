@@ -200,6 +200,7 @@ fn library_lists_names_as_rows_and_opens_only_the_clicked_preset() {
 #[test]
 fn last_copy_is_a_button_that_opens_only_the_preview() {
     let mut c = Client::with(EasyBuild {
+        source: "Inventory only".into(),
         stacking: supply::NATURAL.into(),
         latest: lamp().to_string().into_bytes(),
         last: "lamp.json".into(),

@@ -19,6 +19,8 @@ fn room(json: Value, classes: &[&str]) -> Client<EasyBuild> {
     // Most fixtures exercise placement without a helper. The default spare
     // and existing-tile paths have separate end-to-end cases.
     let mut c = Client::with(EasyBuild {
+        // These fixtures supply inventory without a Builders' Club catalogue.
+        source: "Inventory only".into(),
         stacking: supply::NATURAL.into(),
         // These rooms only supply the small helper. Defaults are tested separately.
         stack_size: "1 × 1".into(),
@@ -151,8 +153,18 @@ fn changed(c: &Client<EasyBuild>, id: u32, ghost: &Ghost, paint: Paint) -> bool 
 }
 
 fn no_live_changes(c: &Client<EasyBuild>) {
+    preview_only(c, 0);
+}
+
+fn preview_only(c: &Client<EasyBuild>, expected_queries: usize) {
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|v| v.contains("Packets.send"))
+            .count(),
+        expected_queries
+    );
     assert!(!c.done().iter().any(|v| v.contains("place_at")
-        || v.contains("Packets.send")
         || v.contains("Chat.say")
         || v.contains("Furniture.move_to")));
 }
@@ -653,6 +665,7 @@ fn copy_paste_defaults_and_folder_navigation() {
     c.when(|| Wired.can_edit(), true);
     c.when(|| Camera.zoom(), Zoom::Normal);
     c.when(|| Camera.is_mirrored(), false);
+    assert_eq!(c.plugin().source, "Prefer Builders' Club");
     assert_eq!(c.plugin().stacking, "Automatic");
     assert_eq!(c.plugin().stack_size, "4 × 4");
     assert!(c.plugin().library.keep_links);
@@ -689,7 +702,10 @@ fn copy_paste_defaults_and_folder_navigation() {
         assert!(!list.contains(unwanted), "{story}");
     }
     c.open(EasyBuild::PANEL).click("Base.JSON");
-    c.wait(Duration::from_secs(3));
+    // The default checks BC first, then falls back to our inventory.
+    c.wait(Duration::from_secs(8));
+    assert!(c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
+    assert!(c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
     assert!(c.click_tile((3, 4)).is_cancelled());
     c.wait(Duration::from_secs(1));
     let story = c.open(EasyBuild::PANEL).story();
@@ -698,7 +714,7 @@ fn copy_paste_defaults_and_folder_navigation() {
         "{story}"
     );
     assert!(!story.contains("Choose stack tile spot"));
-    no_live_changes(&c);
+    preview_only(&c, 2); // Only the two BC queries above.
     c.open(EasyBuild::PANEL).click("Back");
     c.when(
         || Storage.names(),
@@ -719,6 +735,19 @@ fn copy_paste_defaults_and_folder_navigation() {
         .click("Settings")
         .pick("Stacking", supply::NATURAL);
     assert!(!c.open(EasyBuild::PANEL).shows("Stack tile size"));
+}
+
+#[test]
+fn explicitly_selected_inventory_only_survives_restart() {
+    let mut c = Client::with(EasyBuild::default());
+    c.room_is_mine();
+    assert_eq!(c.plugin().source, "Prefer Builders' Club");
+    c.open(EasyBuild::PANEL)
+        .click("Settings")
+        .pick("Furniture source", "Inventory only")
+        .click("Done");
+    c.restart();
+    assert_eq!(c.plugin().source, "Inventory only");
 }
 
 #[test]
@@ -1669,35 +1698,35 @@ fn one_page_up_uses_a_helper_and_sends_one_centimetre_before_the_drop() {
 }
 
 #[test]
-fn duplicate_water_and_lamp_share_xy_but_only_the_lamp_gets_the_z_offset() {
+fn duplicate_roller_and_lamp_share_xy_but_only_the_lamp_gets_the_z_offset() {
     let (mut c, lamp) = selected_lamp();
-    let water = Furni {
+    let roller = Furni {
         id: 45.into(),
         owner_id: 42,
         tile: Some((8, 8).into()),
-        class: owned(-2, "bw_water_1").class,
+        class: owned(-2, "hc_rllr").class,
         ..Default::default()
     };
-    c.has_furni("bw_water_1");
+    c.has_furni("hc_rllr");
     c.when(
         || Inventory.furni(),
-        vec![owned(-1, "lamp"), owned(-2, "bw_water_1")],
+        vec![owned(-1, "lamp"), owned(-2, "hc_rllr")],
     );
-    c.when(|| Furniture.all(), vec![lamp.clone(), water.clone()]);
-    c.when(|| Furniture.with_id(water.id), Some(water.clone()));
-    c.when(|| Furniture.color(water.id), None);
+    c.when(|| Furniture.all(), vec![lamp.clone(), roller.clone()]);
+    c.when(|| Furniture.with_id(roller.id), Some(roller.clone()));
+    c.when(|| Furniture.color(roller.id), None);
     c.happens(Click::new(
-        Target::Furni(water.clone()),
-        water.tile,
+        Target::Furni(roller.clone()),
+        roller.tile,
         Held::default(),
     ));
     let p = EasyBuild::PANEL;
     c.open(p).click("Duplicate");
     c.wait(Duration::from_secs(5));
-    let patch = Ghost::new("bw_water_1", (4, 4))
+    let roller_ghost = Ghost::new("hc_rllr", (4, 4))
         .direction(Direction::North)
         .height(0.);
-    c.when(|| patch.clone().paint(cyan(78)).show(), GhostId(771));
+    c.when(|| roller_ghost.clone().paint(cyan(78)).show(), GhostId(771));
     c.click_tile((3, 4));
     c.wait(Duration::from_secs(1));
     assert!(c.plugin().can_nudge(true), "{}", c.open(p).story());
@@ -1711,10 +1740,10 @@ fn duplicate_water_and_lamp_share_xy_but_only_the_lamp_gets_the_z_offset() {
     assert_eq!(changes(&c), 1);
     tap(&mut c, Key::Right);
     c.wait(Duration::from_secs(1));
-    let moved_patch = Ghost::new("bw_water_1", (5, 4))
+    let moved_roller = Ghost::new("hc_rllr", (5, 4))
         .direction(Direction::North)
         .height(0.);
-    assert!(changed(&c, 771, &moved_patch, cyan(78)));
+    assert!(changed(&c, 771, &moved_roller, cyan(78)));
     assert!(c.plugin().latest.is_empty());
     no_live_changes(&c);
 }
@@ -1973,6 +2002,14 @@ fn stack_map(blocked: &[(usize, usize)]) -> PacketIn {
     PacketIn::new(Incoming::HeightMap, body)
 }
 
+fn object_policy(id: i32, policy: i32) -> PacketIn {
+    use plugins::packets::Write;
+    let mut body = Vec::new();
+    (id, 3844, 7, 8, 0, "0.0", "0.0").write(&mut body);
+    (-1, 0, "0", -1, policy, 42, "").write(&mut body);
+    PacketIn::new(Incoming::ObjectAdd, body)
+}
+
 fn replacing_on(
     old_id: i32,
     owner_id: i32,
@@ -1992,6 +2029,7 @@ fn replacing_on(
         c.when(|| Room.height((4, 4)), Some(0.));
     }
     c.has_furni("lamp");
+    c.when(|| Furniture.states("lamp"), vec![0, 1]);
     let old = Furni {
         id: old_id.into(),
         owner_id,
@@ -2008,6 +2046,8 @@ fn replacing_on(
     };
     let mut all: Vec<_> = [&old, &sample].into_iter().chain(extra).cloned().collect();
     setup(&mut c, &mut all);
+    let old = all[0].clone();
+    let sample = all[1].clone();
     c.when(|| Furniture.all(), all.clone());
     for f in &all {
         c.when(|| Furniture.with_id(f.id), Some(f.clone()));
@@ -2047,6 +2087,334 @@ fn replacing_on(
     assert!(!c.open(p).shows("Turn right"));
     assert!(c.open(p).shows("Replace & pick up originals"));
     (c, old, sample)
+}
+
+#[test]
+fn protected_cine_tile_replaces_a_state_one_item_without_a_toggle_or_work_spot() {
+    for metadata in [true, false] {
+        let (mut c, old, sample) = replacing_on(44, 42, None, |c, all| {
+            all[0].state = 1;
+            let tile = owned(-1, "cine_tile");
+            all[1].class = tile.class.clone();
+            c.when(
+                || Furniture.class_named("cine_tile"),
+                Some(tile.class.clone()),
+            );
+            c.when(|| Inventory.furni(), vec![tile]);
+            if metadata {
+                // Pictures of multiple states do not grant permission to toggle.
+                c.when(|| Furniture.states("cine_tile"), vec![0, 1]);
+                c.happens(object_policy(45, 0));
+                assert!(!c.plugin().data[&45].allows_use());
+            }
+            c.when(|| Room.tiles(), vec![]);
+            c.happens(stack_map(&[]));
+            let layout =
+                json!({"furni":[{"id":1,"className":"cine_tile","location":{"x":0,"y":0}}]});
+            mock_preview(c, &layout, (3, 4), 0.);
+        });
+        let panel = EasyBuild::PANEL;
+        c.open(panel).click("Replace & pick up originals");
+        c.wait(Duration::from_secs(1));
+        assert!(
+            c.did(|| Inventory.place_at(-1, (3, 4))),
+            "{}",
+            c.open(panel).story()
+        );
+        assert!(!c.did(|| Furniture.pick_up(old.id)));
+        placed(&mut c, owned(-1, "cine_tile"), 55, (3, 4));
+        let new = Furniture.with_id(55.into()).unwrap();
+        c.when(|| Furniture.all(), vec![old.clone(), sample, new.clone()]);
+        c.wait(Duration::from_secs(1));
+        assert!(!c.did(|| Furniture.use_it(new.id)));
+        assert!(
+            c.did(|| Furniture.pick_up(old.id)),
+            "{}",
+            c.open(panel).story()
+        );
+        assert!(!c.did(|| Furniture.pick_up(new.id)));
+    }
+}
+
+#[test]
+fn newly_placed_protected_piece_returns_from_staging_before_pickup() {
+    // The piece uses the spot vacated by the helper to change state.
+    let work = (1, 1);
+    let (mut c, old, sample) = replacing_on(44, 42, None, |c, all| {
+        all[0].state = 1;
+        c.happens(object_policy(45, 1));
+        c.when(
+            || Inventory.furni(),
+            vec![owned(-1, "lamp"), owned(-2, "tile_stackmagic")],
+        );
+        c.when(|| Room.tiles(), vec![work.into()]);
+        c.happens(stack_map(&[]));
+    });
+    let panel = EasyBuild::PANEL;
+    c.open(panel).click("Replace & pick up originals");
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Inventory.place_at(-2, work)));
+    placed(&mut c, owned(-2, "tile_stackmagic"), 81, work);
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Furniture.move_to(81.into(), (3, 4), Direction::North)));
+    let mut helper = Furniture.with_id(81.into()).unwrap();
+    helper.tile = old.tile;
+    c.when(|| Furniture.with_id(helper.id), Some(helper.clone()));
+    c.wait(Duration::from_secs(1));
+    assert!(
+        c.did(|| Inventory.place_at(-1, work)),
+        "{}",
+        c.open(panel).story()
+    );
+    // The sample allowed use. Only the new room object reports protection.
+    c.happens(object_policy(55, 0));
+    placed(&mut c, owned(-1, "lamp"), 55, work);
+    let mut new = Furniture.with_id(55.into()).unwrap();
+    c.wait(Duration::from_secs(1));
+    assert!(!c.did(|| Furniture.use_it(new.id)));
+    assert!(
+        c.did(|| Furniture.move_to(new.id, (3, 4), Direction::North)),
+        "{}",
+        c.open(panel).story()
+    );
+    assert!(!c.did(|| Furniture.pick_up(old.id)));
+    new.tile = old.tile;
+    c.when(|| Furniture.with_id(new.id), Some(new.clone()));
+    c.when(|| Furniture.all(), vec![old.clone(), sample, new.clone()]);
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Furniture.move_to(helper.id, work, Direction::North)));
+    helper.tile = Some(work.into());
+    c.when(|| Furniture.with_id(helper.id), Some(helper.clone()));
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Furniture.pick_up(helper.id)));
+    c.when(|| Furniture.with_id(helper.id), None);
+    c.happens(FurniRemoved { furni: helper });
+    c.wait(Duration::from_secs(2));
+    assert!(!c.did(|| Furniture.use_it(new.id)));
+    assert!(
+        c.did(|| Furniture.pick_up(old.id)),
+        "{}",
+        c.open(panel).story()
+    );
+}
+
+#[test]
+fn replace_picks_up_a_roller_before_placing_only_after_the_room_confirms() {
+    let p = EasyBuild::PANEL;
+    for (id, owner) in [(44, 42), (i32::MAX - 15, 0)] {
+        let (mut c, old, sample) = replacing_on(id, owner, None, |c, all| {
+            all[0].class = owned(-7, "hc_rllr").class;
+            c.happens(stack_map(&[]));
+        });
+        assert!(c.open(p).shows("each unstackable original"));
+        c.open(p).click("Replace & pick up originals");
+        c.close(p);
+        c.wait(Duration::from_secs(2));
+        assert!(c.did(|| Furniture.pick_up(old.id)));
+        assert!(!c.did(|| Inventory.place_at(-1, (3, 4))));
+        c.when(|| Furniture.with_id(old.id), None);
+        c.when(|| Furniture.all(), vec![sample.clone()]);
+        c.wait(Duration::from_secs(1));
+        assert!(c.did(|| Inventory.place_at(-1, (3, 4))));
+        placed(&mut c, owned(-1, "lamp"), 55, (3, 4));
+        let new = Furniture.with_id(55.into()).unwrap();
+        c.when(|| Furniture.all(), vec![sample, new]);
+        c.wait(Duration::from_secs(2));
+        assert!(c.plugin().importing.is_none());
+        assert_eq!(
+            c.done()
+                .iter()
+                .filter(|s| s.contains("Furniture.pick_up("))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn replace_place_only_never_precollects_a_roller() {
+    let (mut c, old, _) = replacing_on(44, 42, None, |c, all| {
+        all[0].class = owned(-7, "sf_roller").class;
+        c.happens(stack_map(&[]));
+    });
+    c.open(EasyBuild::PANEL).click("Place only");
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Inventory.place_at(-1, (3, 4))));
+    placed(&mut c, owned(-1, "lamp"), 55, (3, 4));
+    c.wait(Duration::from_secs(2));
+    assert!(!c.did(|| Furniture.pick_up(old.id)));
+    assert!(c.open(EasyBuild::PANEL).shows("Pick up 1 original"));
+}
+
+#[test]
+fn replace_checks_ownership_and_rechecks_the_exact_roller_before_pickup() {
+    for owner in [42, 100] {
+        let (mut c, mut old, _) = replacing_on(44, owner, None, |c, all| {
+            all[0].class = owned(-7, "sf_roller").class;
+            c.happens(stack_map(&[]));
+        });
+        c.open(EasyBuild::PANEL)
+            .click("Replace & pick up originals");
+        old.tile = Some((9, 9).into());
+        c.when(|| Furniture.with_id(old.id), Some(old.clone()));
+        c.wait(Duration::from_secs(2));
+        no_live_changes(&c);
+    }
+}
+
+#[test]
+fn replace_never_repeats_a_timed_out_pickup_or_drops_on_an_unconfirmed_tile() {
+    let (mut c, old, _) = replacing_on(44, 42, None, |c, all| {
+        all[0].class = owned(-7, "hc_rllr").class;
+        c.happens(stack_map(&[]));
+    });
+    let p = EasyBuild::PANEL;
+    c.open(p).click("Replace & pick up originals");
+    c.wait(Duration::from_secs(10));
+    assert!(
+        c.open(p).shows("Pickup of hc_rllr"),
+        "{}",
+        c.open(p).story()
+    );
+    c.open(p).click("Retry");
+    c.wait(Duration::from_secs(1));
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("Furniture.pick_up("))
+            .count(),
+        1
+    );
+    assert!(!c.did(|| Inventory.place_at(-1, (3, 4))));
+    c.when(|| Furniture.with_id(old.id), None);
+    c.open(p).click("Retry");
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Inventory.place_at(-1, (3, 4))));
+}
+
+#[test]
+fn abort_while_waiting_for_roller_pickup_cancels_the_replacement() {
+    let (mut c, old, _) = replacing_on(44, 42, None, |c, all| {
+        all[0].class = owned(-7, "hc_rllr").class;
+        c.happens(stack_map(&[]));
+    });
+    c.open(EasyBuild::PANEL)
+        .click("Replace & pick up originals");
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Furniture.pick_up(old.id)));
+    c.command(":abort");
+    c.when(|| Furniture.with_id(old.id), None);
+    c.wait(Duration::from_secs(2));
+    assert!(c.plugin().importing.is_none());
+    assert!(!c.did(|| Inventory.place_at(-1, (3, 4))));
+    assert!(c.plugin().timer.is_stopped());
+}
+
+#[test]
+fn water_originals_await_verification_like_other_stackable_pieces() {
+    let (mut c, old, _) = replacing_on(44, 42, None, |c, all| {
+        all[0].class = owned(-7, "bw_water_2").class;
+        c.happens(stack_map(&[]));
+    });
+    let p = EasyBuild::PANEL;
+    assert!(!c.open(p).shows("each unstackable original"));
+    c.open(p).click("Replace & pick up originals");
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Inventory.place_at(-1, (3, 4))));
+    assert!(!c.did(|| Furniture.pick_up(old.id)));
+}
+
+#[test]
+fn mixed_replacement_waits_for_receipts_before_collecting_the_normal_original() {
+    let second = Furni {
+        id: 46.into(),
+        owner_id: 42,
+        tile: Some((4, 4).into()),
+        class: owned(-7, "stool").class,
+        ..Default::default()
+    };
+    let (mut c, roller, sample) = replacing_on(44, 42, Some(&second), |c, all| {
+        all[0].class = owned(-8, "hc_rllr").class;
+        c.happens(stack_map(&[]));
+    });
+    c.open(EasyBuild::PANEL)
+        .click("Replace & pick up originals");
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Furniture.pick_up(roller.id)));
+    assert!(!c.did(|| Inventory.place_at(-2, (3, 4))));
+    c.when(|| Furniture.with_id(roller.id), None);
+    let mut live = vec![sample, second.clone()];
+    c.when(|| Furniture.all(), live.clone());
+    for (inv, id, tile) in [(-2, 55, (3, 4)), (-1, 56, (4, 4))] {
+        c.wait(Duration::from_secs(1));
+        assert!(!c.did(|| Furniture.pick_up(second.id)));
+        assert!(c.did(|| Inventory.place_at(inv, tile)));
+        placed(&mut c, owned(inv, "lamp"), id, tile);
+        live.push(Furniture.with_id(id.into()).unwrap());
+        c.when(|| Furniture.all(), live.clone());
+    }
+    c.wait(Duration::from_secs(2));
+    assert!(
+        c.did(|| Furniture.pick_up(second.id)),
+        "{}",
+        c.open(EasyBuild::PANEL).story()
+    );
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("Furniture.pick_up("))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn replace_timeout_releases_clicks_and_resumes_with_a_manual_stack_tile() {
+    let (mut c, old, sample) = replacing_on(44, 42, None, |c, _| {
+        c.when(
+            || Inventory.furni(),
+            vec![owned(-1, "lamp"), owned(-2, "tile_stackmagic")],
+        );
+        c.when(|| Room.tiles(), vec![(1, 1).into()]);
+        c.happens(stack_map(&[(3, 4)]));
+    });
+    let p = EasyBuild::PANEL;
+    c.open(p).click("Replace & pick up originals");
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Inventory.place_at(-2, (1, 1))));
+    c.wait(Duration::from_secs(9));
+    assert!(
+        c.open(p).shows("No inventory stack tile was confirmed"),
+        "{}",
+        c.open(p).story()
+    );
+    assert!(!c.click_tile((1, 1)).is_cancelled());
+    let manual = Furni {
+        id: 88.into(),
+        owner_id: 42,
+        tile: Some((1, 1).into()),
+        class: owned(-3, "tile_stackmagic").class,
+        ..Default::default()
+    };
+    c.when(|| Furniture.all(), vec![old, sample, manual.clone()]);
+    c.when(|| Furniture.with_id(manual.id), Some(manual.clone()));
+    c.happens(FurniAdded {
+        furni: manual.clone(),
+    });
+    c.open(p).pick("Stack tile size", "1 × 1").click("Done");
+    c.wait(Duration::from_secs(1));
+    assert!(
+        c.did(|| Furniture.move_to(manual.id, (3, 4), Direction::North)),
+        "{}",
+        c.open(p).story()
+    );
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("Inventory.place_at"))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -2376,6 +2744,15 @@ fn array_uses_the_same_preview_without_writing_to_the_room() {
 
 #[test]
 fn replace_two_originals_waits_for_both_receipts_and_picks_each_once() {
+    replace_two_originals(false);
+}
+
+#[test]
+fn replace_tolerates_state_changes_during_placement_and_pickup() {
+    replace_two_originals(true);
+}
+
+fn replace_two_originals(switch_states: bool) {
     let second = Furni {
         id: 46.into(),
         owner_id: 42,
@@ -2394,11 +2771,23 @@ fn replace_two_originals_waits_for_both_receipts_and_picks_each_once() {
         assert!(!c.did(|| Furniture.pick_up(second.id)));
         placed(&mut c, owned(inv, "lamp"), id, tile);
         all.push(Furniture.with_id(id.into()).unwrap());
+        if switch_states && id == 55 {
+            all[0].state = 1;
+            c.when(|| Furniture.with_id(first.id), Some(all[0].clone()));
+        }
         c.when(|| Furniture.all(), all.clone());
         c.wait(Duration::from_secs(2));
     }
     for f in [&first, &second] {
         assert!(c.did(|| Furniture.pick_up(f.id)), "{}", c.open(p).story());
+        if switch_states && f.id == first.id {
+            // The first pickup changes the next original and its verified replacement.
+            for id in [second.id, 56.into()] {
+                let mut live = Furniture.with_id(id).unwrap();
+                live.state += 1;
+                c.when(|| Furniture.with_id(id), Some(live));
+            }
+        }
         c.when(|| Furniture.with_id(f.id), None);
         c.wait(Duration::from_secs(1));
     }

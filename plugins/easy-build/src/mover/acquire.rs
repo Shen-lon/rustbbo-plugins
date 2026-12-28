@@ -133,7 +133,11 @@ impl Mover {
                 },
             }
         } else {
-            ui.text("Preparing the stack tile...");
+            if let Some(Pending::Drop(drop)) = &self.pending {
+                ui.text(drop.stack_progress());
+            } else {
+                ui.text("Preparing the stack tile...");
+            }
             if ui.button("Stop moving").clicked() {
                 self.cancel();
             }
@@ -142,11 +146,18 @@ impl Mover {
 
     pub(super) fn with_tile(&mut self, f: Furni) {
         self.helper = Some(f);
+        if self.queue_large(large::Purpose::Helper) {
+            return;
+        }
         // Furniture may have moved during a catalog scan or a manual drop.
         if self.snapshot().as_ref() != Ok(&self.plan) {
             self.finish_move("Move cancelled. The room or stack tile changed the preview. Check the selection and tile size.".into());
             return;
         }
+        self.begin_with_helper();
+    }
+
+    pub(super) fn begin_with_helper(&mut self) {
         match Run::new(self.plan.moves.len(), self.helper.as_ref()) {
             Ok(mut run) => {
                 run.done = self.resume_at;
@@ -264,9 +275,7 @@ impl Mover {
                 stock
             }
             Pending::Drop(mut drop) => {
-                let id = drop
-                    .step(now)
-                    .map_err(|_| "Placement wasn't confirmed. Check the room first.")?;
+                let id = drop.step(now)?;
                 if let Some(id) = id {
                     let f = Furniture
                         .with_id(id.into())

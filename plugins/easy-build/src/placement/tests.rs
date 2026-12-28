@@ -407,6 +407,131 @@ fn supported_stack_sizes_cover_an_edge_without_using_void_or_steps() {
 }
 
 #[test]
+fn retry_recovers_one_new_bc_id_excluding_the_original_and_wrong_source() {
+    let (mut c, item, _, f) = setup();
+    let at = f.tile.unwrap();
+    let old = Furni {
+        id: (i32::MAX - 91).into(),
+        ..f.clone()
+    };
+    c.when(|| Furniture.near(at, 0), vec![old.clone()]);
+    let offer = Offer {
+        page_id: 8,
+        offer_id: 18,
+        extra: String::new(),
+        class: item.class_name.clone(),
+    };
+    let mut p = Placement::builder(&item, &offer, (3, 3).into(), 1., None).unwrap();
+    p.step(Duration::ZERO).unwrap();
+    p.added(&old);
+    c.when(|| Furniture.near(at, 0), vec![old.clone(), f.clone()]);
+    let deadline = Duration::from_secs(45);
+    assert!(p.step(deadline).unwrap_err().contains("No new BC"));
+    let new = Furni {
+        id: (i32::MAX - 92).into(),
+        ..old.clone()
+    };
+    c.when(|| Furniture.with_id(new.id), Some(new.clone()));
+    c.when(|| Furniture.near(at, 0), vec![old, f, new.clone()]);
+    p.retry();
+    assert_eq!(p.step(deadline), Ok(Some(new.id.number)));
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("BuildersClubPlaceRoomItem"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_room_recheck_never_chooses_between_two_new_bc_pieces() {
+    let (mut c, item, _, f) = setup();
+    let at = f.tile.unwrap();
+    let offer = Offer {
+        page_id: 8,
+        offer_id: 18,
+        extra: String::new(),
+        class: item.class_name.clone(),
+    };
+    let mut p = Placement::builder(&item, &offer, (3, 3).into(), 1., None).unwrap();
+    p.step(Duration::ZERO).unwrap();
+    let a = Furni {
+        id: (i32::MAX - 91).into(),
+        ..f.clone()
+    };
+    let b = Furni {
+        id: (i32::MAX - 92).into(),
+        ..f
+    };
+    c.when(|| Furniture.near(at, 0), vec![a, b]);
+    assert!(
+        p.step(Duration::from_secs(1))
+            .unwrap_err()
+            .contains("More than one")
+    );
+    assert_eq!(p.live(), None);
+}
+
+#[test]
+fn rechecking_an_inventory_drop_requires_the_matching_removal() {
+    let (mut c, item, owned, f) = setup();
+    let mut p = Placement::new(&item, &owned, (3, 3).into(), 1., None).unwrap();
+    p.step(Duration::ZERO).unwrap();
+    c.when(|| Furniture.near((4, 3), 0), vec![f.clone()]);
+    c.when(|| Inventory.furni(), vec![owned.clone()]);
+    assert_eq!(p.step(Duration::from_secs(1)), Ok(None));
+    assert!(p.step(WAIT).is_err());
+    p.gone(&owned);
+    p.retry();
+    assert_eq!(p.step(WAIT), Ok(Some(f.id.number)));
+}
+
+#[test]
+fn temporary_bc_tile_uses_live_offer_and_stops_waiting_after_eight_seconds() {
+    let (mut c, ..) = setup();
+    let code = "tile_stackmagic4x4";
+    let item = crate::supply::helper_item(code).unwrap();
+    let offer = Offer {
+        page_id: 8,
+        offer_id: 23863,
+        class: code.into(),
+        extra: String::new(),
+    };
+    let mut drop = Placement::builder(&item, &offer, (4, 3).into(), 1.0, None).unwrap();
+    assert!(
+        drop.step(Duration::ZERO)
+            .unwrap_err()
+            .contains("BC cannot lend")
+    );
+    assert!(!drop.sent());
+    c.builders_lend(code);
+    assert_eq!(drop.step(Duration::ZERO), Ok(None));
+    assert!(c.did(|| Inventory.place_lent_at(
+        code,
+        (4, 3),
+        FurniLook {
+            direction: Some(Direction::North),
+            ..Default::default()
+        }
+    )));
+    assert!(drop.stack_progress().contains("BC stack tile at (4, 3)"));
+    assert_eq!(drop.step(Duration::from_secs(7)), Ok(None));
+    assert!(
+        drop.step(Duration::from_secs(8))
+            .unwrap_err()
+            .contains("BC did not confirm a stack tile at (4, 3)")
+    );
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("place_lent_at") || s.contains("BuildersClubPlaceRoomItem"))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn builders_club_waits_for_the_new_club_id_and_preserves_native_confirmation() {
     let (mut c, item, _, mut f) = setup();
     let offer = Offer {
@@ -422,7 +547,7 @@ fn builders_club_waits_for_the_new_club_id_and_preserves_native_confirmation() {
         Outgoing::BuildersClubPlaceRoomItem.send((6i32, 18i32, "", 4i32, 3i32, 0i32, false))
     }));
     p.added(&f);
-    assert_eq!(p.step(now), Ok(None));
+    assert_eq!(p.step(Duration::from_secs(9)), Ok(None));
     f.id = (i32::MAX - 30).into();
     f.owner_id = 0;
     c.when(|| Furniture.with_id(f.id), Some(f.clone()));
@@ -487,7 +612,7 @@ fn wrong_club_roof_height_reseats_the_confirmed_id_only_once() {
             roof.height = 0.;
             c.when(|| Furniture.with_id(roof.id), Some(roof.clone()));
             assert_eq!(
-                p.batch_step(now, true, None, None),
+                p.batch_step(now, true, None, None, None),
                 Ok(Some(roof.id.number))
             );
         } else {
