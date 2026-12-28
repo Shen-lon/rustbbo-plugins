@@ -2,6 +2,40 @@ use super::*;
 use plugins::testing::Client;
 
 #[test]
+fn spare_scan_keeps_the_fallback_if_the_reserved_tile_disappears() {
+    let mut c = Client::with(crate::EasyBuild::default());
+    let mut kit = Kit {
+        options: Options::from_settings("Inventory only", "Drop a spare", "4 × 4"),
+        ..Default::default()
+    };
+    let spare = OwnedFurni {
+        id: -10,
+        class: FurniClass {
+            code: "tile_stackmagic4x4".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let fallback = OwnedFurni {
+        id: -11,
+        ..spare.clone()
+    };
+    c.when(|| Inventory.is_loaded(Belongings::Furni), true);
+    c.when(|| Inventory.furni(), vec![fallback.clone(), spare.clone()]);
+    let primary = Supply::Owned(spare.clone());
+    assert!(kit.read_initial_stock(Some(&primary)));
+    kit.gone(&spare);
+    assert!(kit.read_initial_stock(Some(&primary)));
+    assert!(!kit.read_initial_stock(Some(&primary)));
+    assert!(
+        matches!(kit.initial_stock.as_ref().unwrap().stock.get("tile_stackmagic4x4"),
+        Some(Supply::Owned(f)) if f.id == fallback.id)
+    );
+    kit.gone(&fallback);
+    assert!(kit.initial_stock.unwrap().stock.is_empty());
+}
+
+#[test]
 fn missing_parked_tile_is_replaced_only_when_needed() {
     let mut c = Client::with(crate::EasyBuild::default());
     c.room_is_mine();

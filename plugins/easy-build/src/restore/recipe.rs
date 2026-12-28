@@ -231,11 +231,15 @@ impl Recipe {
 
     // Never move another stack's triggers. A WIRED placed on an existing
     // trigger could become active even if all imported triggers are parked.
-    pub fn check_existing_triggers(&self, origin: Tile) -> Result<(), String> {
+    pub fn check_existing_triggers(
+        &self,
+        origin: Tile,
+        floor: &crate::space::Floor,
+    ) -> Result<(), String> {
         if self.setup_tiles.is_empty() {
             return Ok(());
         }
-        for f in Furniture.all() {
+        for f in floor.items().iter() {
             if let Some(t) = f.tile
                 && !f.id.on_wall
                 && Kind::from_code(&f.class.code) == Some(Kind::Trigger)

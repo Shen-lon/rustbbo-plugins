@@ -140,6 +140,7 @@ fn missing_xp_creator_never_retargets_its_consumer() {
             &mut map,
             &BTreeSet::new(),
             &Ids::from([(3, 9100)]),
+            &BTreeSet::new(),
         )
         .unwrap_err();
     assert!(failure.contains("subvariable"));
@@ -208,7 +209,14 @@ fn xp_copy_round_trip_handles_overlapping_masks_and_separate_pastes() {
             (recipe.sources[&2147400104], time),
         ]);
         recipe
-            .resolve(&captured, &catalog, &mut map, &BTreeSet::new(), &configured)
+            .resolve(
+                &captured,
+                &catalog,
+                &mut map,
+                &BTreeSet::new(),
+                &configured,
+                &BTreeSet::new(),
+            )
             .unwrap();
         assert_eq!(map["s100401-2147400103-1"], format!("s{variable}-{xp}-1"));
         assert_eq!(

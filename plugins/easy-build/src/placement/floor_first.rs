@@ -38,9 +38,10 @@ pub(super) fn check_bare_floor(
     tile: Tile,
     size: (i32, i32),
     height: f32,
+    floor: &crate::space::Floor,
 ) -> Result<(), String> {
     let (w, h) = size;
-    if Furniture.all().iter().any(|f| overlaps(f, tile, size)) {
+    if floor.items().iter().any(|f| overlaps(f, tile, size)) {
         return Err(format!(
             "Clear the floor at ({}, {}) for {}.",
             tile.x, tile.y, class

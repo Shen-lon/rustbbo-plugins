@@ -160,13 +160,15 @@ impl Import {
     pub(crate) fn await_return(&mut self, room: i32) -> bool {
         // Never replay a placement, move or WIRED write on re-entry.
         let before_drop = self.whole.applied
-            && (self.stage == Stage::Check
+            && (matches!(self.stage, Stage::Check | Stage::PrepareSpare)
                 || (self.stage == Stage::Drop
                     && self.dropping.as_ref().is_some_and(|p| !p.sent())));
         if room != self.room || (self.floor_wait.is_none() && !before_drop) {
             return false;
         }
+        self.floor.clear();
         if before_drop {
+            self.kit.discard_initial_stock();
             self.stage = Stage::Whole;
             self.dropping = None;
             self.helper = None;
@@ -396,6 +398,7 @@ impl Import {
     }
 
     fn start_saved(&mut self) {
+        self.floor.clear();
         self.whole.failed = false;
         self.anchor = self
             .preset
@@ -527,10 +530,13 @@ impl Import {
             let t = if let Some(pad) = &self.whole.pad {
                 pad.trigger.unwrap()
             } else {
-                crate::space::Space::empty(&info, origin, (1, 1), None, |t| self.reserved(t))
-                    .ok_or("No empty spot for the triggers.")?
+                crate::space::Space::empty_on(&self.floor, &info, origin, &[(1, 1)], None, |t| {
+                    self.reserved(t)
+                })
+                .map(|(t, _)| t)
+                .ok_or("No empty spot for the triggers.")?
             };
-            self.staging = self.trigger_space(&info, t)?;
+            self.staging = self.trigger_space(&info, t, &self.floor)?;
         }
         if let Some(code) = self.options.stack {
             if self.options.drop_spare {

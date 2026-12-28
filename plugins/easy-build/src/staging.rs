@@ -7,12 +7,16 @@ use crate::{
 use plugins::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod conditions;
+pub(crate) use conditions::CONDITION;
+
 #[derive(Clone)]
 pub(crate) struct Staging {
     pub tiles: Vec<Tile>,
     pub height: f32,
     cells: BTreeSet<Tile>,
     parked: BTreeMap<i32, (Tile, Direction)>,
+    conditions: conditions::Conditions,
     next: usize,
     dirty: bool,
     check_footprints: bool,
@@ -25,6 +29,7 @@ impl Staging {
             tiles,
             height,
             parked: BTreeMap::new(),
+            conditions: Default::default(),
             next: 0,
             dirty: true,
             check_footprints: true,
@@ -84,7 +89,10 @@ impl Staging {
     }
 
     pub fn changed(&mut self, f: &Furni) {
-        if self.parked.contains_key(&f.id.number) || self.overlaps(f) {
+        if self.parked.contains_key(&f.id.number)
+            || self.conditions.tracked(f.id)
+            || self.overlaps(f)
+        {
             self.dirty = true;
             if f.tile.is_none_or(|t| !self.contains(t)) {
                 self.check_footprints = true;
@@ -92,17 +100,26 @@ impl Staging {
         }
     }
 
-    pub fn check(&mut self, force: bool) -> Result<(), String> {
-        self.verify(force, None)
+    pub fn check(&mut self, force: bool, floor: &crate::space::Floor) -> Result<(), String> {
+        self.verify(force, None, floor)
     }
 
     // The helper may be covering the shared square while we await its
     // movement and altitude, but it must leave before any WIRED is saved.
-    pub fn preparing(&mut self, helper: Option<FurniId>) -> Result<(), String> {
-        self.verify(true, helper)
+    pub fn preparing(
+        &mut self,
+        helper: Option<FurniId>,
+        floor: &crate::space::Floor,
+    ) -> Result<(), String> {
+        self.verify(true, helper, floor)
     }
 
-    fn verify(&mut self, force: bool, helper: Option<FurniId>) -> Result<(), String> {
+    fn verify(
+        &mut self,
+        force: bool,
+        helper: Option<FurniId>,
+        floor: &crate::space::Floor,
+    ) -> Result<(), String> {
         if !self.dirty && !force {
             return Ok(());
         }
@@ -112,7 +129,7 @@ impl Staging {
         }
         let problem = || {
             format!(
-                "Check the area at ({}, {}). Keep only the parked triggers there at Z {:.2}, in their original positions and rotations.",
+                "Check the area at ({}, {}). Keep the parked triggers at Z {:.2} in their original positions and rotations. Leave any temporary wf_cnd_has_var in place and clear unrelated items.",
                 first.x, first.y, self.height
             )
         };
@@ -120,6 +137,9 @@ impl Staging {
         let mut seen = BTreeSet::new();
         let mut inspect = |f: &Furni| -> Result<(), String> {
             if allowed(f) {
+                return Ok(());
+            }
+            if self.conditions.matches(f) && seen.insert(f.id.number) {
                 return Ok(());
             }
             if f.id.on_wall
@@ -137,15 +157,15 @@ impl Staging {
         // thousands of near() calls in each timer callback.
         let large = self.tiles.len() > 256;
         if large || self.check_footprints {
-            for f in Furniture.all() {
-                if f.id.on_wall || allowed(&f) {
+            for f in floor.items().iter() {
+                if f.id.on_wall || allowed(f) {
                     continue;
                 }
-                if self.parked.contains_key(&f.id.number) {
+                if self.parked.contains_key(&f.id.number) || self.conditions.tracked(f.id) {
                     if large {
-                        inspect(&f)?;
+                        inspect(f)?;
                     }
-                } else if self.overlaps(&f) {
+                } else if self.overlaps(f) {
                     return Err(problem());
                 }
             }
@@ -171,7 +191,7 @@ impl Staging {
                 }
             }
         }
-        if seen.len() != self.parked.len() {
+        if seen.len() != self.parked.len() + self.conditions.count() {
             return Err(problem());
         }
         self.dirty = false;
@@ -199,30 +219,161 @@ mod tests {
     }
 
     #[test]
+    fn optional_condition_follows_the_source_and_does_not_repeat_a_drop() {
+        use crate::supply::Source;
+        let at = Tile::from((4, 3));
+        for (source, loan, spare, expect_bc, expect_owned) in [
+            (Source::Club, false, true, false, false),
+            (Source::Owned, true, false, false, false),
+            (Source::PreferClub, true, true, true, false),
+            (Source::PreferClub, false, true, false, true),
+            (Source::PreferOwned, true, true, false, true),
+            (Source::PreferOwned, true, false, true, false),
+            (Source::PreferClub, false, false, false, false),
+        ] {
+            let mut c = Client::with(EasyBuild::default());
+            let mut stage = Staging::new(vec![at], 0.);
+            let prior = BTreeSet::from([7]);
+            let floor = Default::default();
+            stage.confirm(7, Direction::North).unwrap();
+            c.when(|| Furniture.near(at, 0), vec![trigger(7, at)]);
+            c.when(
+                || Me.about(),
+                Some(Myself {
+                    id: 42,
+                    ..Default::default()
+                }),
+            );
+            c.when(|| Inventory.is_lent(CONDITION), loan);
+            let item = crate::import_tests::owned(-7, CONDITION);
+            c.when(|| Inventory.find(CONDITION), spare.then_some(item));
+            let ready = stage
+                .prepare_conditions(source, Duration::ZERO, &prior, &floor)
+                .unwrap();
+            assert_eq!(ready, !(expect_bc || expect_owned));
+            if !ready {
+                for sec in [9, 12] {
+                    let error = stage
+                        .prepare_conditions(source, Duration::from_secs(sec), &prior, &floor)
+                        .unwrap_err();
+                    assert!(error.contains(CONDITION));
+                }
+            }
+            assert_eq!(
+                c.did(|| Inventory.place_lent_at(CONDITION, at, FurniLook::default())),
+                expect_bc
+            );
+            assert_eq!(c.did(|| Inventory.place_at(-7, at)), expect_owned);
+            assert_eq!(
+                c.done()
+                    .iter()
+                    .filter(|s| s.contains("Inventory.place"))
+                    .count(),
+                usize::from(!ready)
+            );
+        }
+    }
+
+    #[test]
+    fn club_condition_ignores_prior_ids_and_never_collects_a_moved_box() {
+        use crate::supply::Source;
+        let at = Tile::from((4, 3));
+        let mut c = Client::with(EasyBuild::default());
+        let mut stage = Staging::new(vec![at], 0.);
+        let floor = Default::default();
+        let mut condition = trigger(i32::MAX - 3, at);
+        condition.class.code = CONDITION.into();
+        let mut old = condition.clone();
+        old.id = (i32::MAX - 2).into();
+        let prior = BTreeSet::from([7, old.id.number]);
+        stage.confirm(7, Direction::North).unwrap();
+        c.when(|| Furniture.near(at, 0), vec![trigger(7, at)]);
+        c.when(|| Inventory.is_lent(CONDITION), true);
+        let prepare = |stage: &mut Staging| {
+            stage.prepare_conditions(Source::Club, Duration::ZERO, &prior, &floor)
+        };
+        assert!(!prepare(&mut stage).unwrap());
+        c.when(|| Furniture.near(at, 0), vec![trigger(7, at), old.clone()]);
+        assert!(!prepare(&mut stage).unwrap());
+        c.when(
+            || Furniture.near(at, 0),
+            vec![trigger(7, at), condition.clone()],
+        );
+        assert!(prepare(&mut stage).unwrap());
+        stage.check(true, &floor).unwrap();
+        c.when(
+            || Furniture.near(at, 0),
+            vec![trigger(7, at), condition.clone(), old.clone()],
+        );
+        assert!(stage.check(true, &floor).is_err());
+        condition.tile = Some((5, 3).into());
+        c.when(|| Furniture.with_id(condition.id), Some(condition.clone()));
+        let mut note = String::new();
+        assert!(!stage.return_conditions(&mut note));
+        assert!(note.contains("Left it in the room"));
+        assert!(!c.did(|| old.pick_up()) && !c.did(|| condition.pick_up()));
+    }
+
+    #[test]
+    fn a_returned_condition_cannot_be_collected_again_if_its_id_is_reused() {
+        use crate::supply::Source;
+        let at = Tile::from((4, 3));
+        let mut c = Client::with(EasyBuild::default());
+        let mut stage = Staging::new(vec![at], 0.);
+        let floor = Default::default();
+        let mut condition = trigger(i32::MAX - 3, at);
+        condition.class.code = CONDITION.into();
+        stage.confirm(7, Direction::North).unwrap();
+        c.when(|| Furniture.near(at, 0), vec![trigger(7, at)]);
+        c.when(|| Inventory.is_lent(CONDITION), true);
+        let prepare = |stage: &mut Staging| {
+            stage.prepare_conditions(Source::Club, Duration::ZERO, &BTreeSet::new(), &floor)
+        };
+        assert!(!prepare(&mut stage).unwrap());
+        c.when(
+            || Furniture.near(at, 0),
+            vec![trigger(7, at), condition.clone()],
+        );
+        assert!(prepare(&mut stage).unwrap());
+        stage.removed(&condition);
+        c.when(|| Furniture.near(at, 0), vec![trigger(7, at)]);
+        stage.check(true, &floor).unwrap();
+        c.when(|| Furniture.with_id(condition.id), Some(condition.clone()));
+        assert!(!stage.return_conditions(&mut String::new()));
+        assert!(!c.did(|| condition.pick_up()));
+    }
+
+    #[test]
     fn the_only_helper_allowed_on_the_stack_must_leave_before_saving() {
         let mut c = Client::with(EasyBuild::default());
         let t = (4, 3).into();
         let mut stage = Staging::new(vec![t], 0.0);
-        stage.check(true).unwrap();
+        stage.check(true, &Default::default()).unwrap();
         let mut first = trigger(7, t);
         stage.confirm(7, Direction::North).unwrap();
         let mut helper = trigger(10, t);
         helper.class.code = "tile_stackmagic".into();
         c.when(|| Furniture.near(t, 0), vec![first.clone(), helper.clone()]);
-        assert!(stage.preparing(Some(11.into())).is_err());
-        stage.preparing(Some(helper.id)).unwrap();
-        assert!(stage.check(true).is_err());
+        assert!(
+            stage
+                .preparing(Some(11.into()), &Default::default())
+                .is_err()
+        );
+        stage
+            .preparing(Some(helper.id), &Default::default())
+            .unwrap();
+        assert!(stage.check(true, &Default::default()).is_err());
         first.height = 0.65;
         c.when(|| Furniture.near(t, 0), vec![first.clone()]);
-        assert!(stage.check(true).is_err());
+        assert!(stage.check(true, &Default::default()).is_err());
         first.height = 0.0;
         first.direction = Direction::East;
         c.when(|| Furniture.near(t, 0), vec![first.clone()]);
-        assert!(stage.check(true).is_err());
+        assert!(stage.check(true, &Default::default()).is_err());
         first.direction = Direction::North;
         c.when(|| Furniture.near(t, 0), vec![first, trigger(8, t)]);
         stage.confirm(8, Direction::North).unwrap();
-        stage.check(true).unwrap();
+        stage.check(true, &Default::default()).unwrap();
     }
 
     #[test]
@@ -234,18 +385,18 @@ mod tests {
         rug.class.code = "rug".into();
         rug.class.width = 2;
         c.when(|| Furniture.all(), vec![rug]);
-        assert!(stage.check(true).is_err());
+        assert!(stage.check(true, &Default::default()).is_err());
         c.when(|| Furniture.all(), vec![]);
-        stage.check(true).unwrap();
+        stage.check(true, &Default::default()).unwrap();
         let first = trigger(11, stage.next_slot().unwrap());
         stage.confirm(11, Direction::North).unwrap();
-        assert!(stage.check(true).is_err());
+        assert!(stage.check(true, &Default::default()).is_err());
         c.when(
             || Furniture.all(),
             vec![trigger(11, stage.next_slot().unwrap())],
         );
-        assert!(stage.check(true).is_err());
+        assert!(stage.check(true, &Default::default()).is_err());
         c.when(|| Furniture.all(), vec![first]);
-        stage.check(true).unwrap();
+        stage.check(true, &Default::default()).unwrap();
     }
 }

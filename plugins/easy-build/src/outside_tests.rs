@@ -222,6 +222,99 @@ fn invalid_outside_selection_slots_stop_import_during_planning() {
 }
 
 #[test]
+fn foreign_links_are_removed_from_both_lists_without_changing_internal_ids() {
+    let bytes = selection(area(), Some(1)).encode().unwrap();
+    let mut p: Preset = serde_json::from_slice(&bytes).unwrap();
+    assert!(p.filter_outside(2, true));
+    assert_eq!(p.outside_count(), 0);
+    assert!(!p.references_outside(1));
+    assert!(plan::build(&p).is_ok());
+    let (_, body) = save::build(
+        Kind::Effect,
+        "wf_act_match_to_sshot",
+        &p.wired.effects[0],
+        &p.bindings,
+        &BTreeMap::from([(1, 8100), (2, 8200)]),
+        &BTreeMap::new(),
+        (4, 5).into(),
+        0.0,
+    )
+    .unwrap();
+    let mut expected = Vec::new();
+    (8200, 0, "", vec![8100]).write(&mut expected);
+    (0, 0, 0, 0, vec![8100]).write(&mut expected);
+    assert_eq!(body, expected);
+}
+
+#[test]
+fn filter_matches_each_wired_room_without_touching_imported_variables() {
+    let original = selection(area(), Some(1)).encode().unwrap();
+    let mut p: Preset = serde_json::from_slice(&original).unwrap();
+    let mut other = p.wired.effects[0].clone();
+    other.outside.as_mut().unwrap().room_id = 2;
+    other.variable_ids = vec!["s42-r2-13-1\t1".into()];
+    p.wired.conditions.push(other.clone());
+    p.wired.triggers.push(other.clone());
+    p.wired.selectors.push(other.clone());
+    p.wired.addons.push(other.clone());
+    p.wired.variables.push(other);
+    assert!(p.filter_outside(1, true));
+    assert_eq!(p.outside_count(), 3);
+    assert!(p.wired.effects[0].outside.is_some());
+    assert_eq!(p.wired.addons[0].variable_ids, ["s42-r2-13-1\t1"]);
+    assert!(!p.filter_outside(1, true));
+    assert!(!p.filter_outside(1, false));
+    assert_eq!(p.outside_count(), 0);
+}
+
+#[test]
+fn library_reuses_the_filtered_preview_without_changing_the_save_or_preference() {
+    let panel = EasyBuild::PANEL;
+    let code = "wf_act_toggle_state";
+    let fixture = json!({
+        "furni":[{"id":1,"className":code,"location":{"x":0,"y":0}}],
+        "wired":{"effects":[{"wiredId":1,"outside":{"roomId":2,
+            "items":[{"index":0,"furniId":55,"className":"lamp"}]
+        }}]}
+    });
+    let mut c = crate::import_tests::room(fixture.clone(), &[code]);
+    let bytes = fixture.to_string().into_bytes();
+    assert!(Storage.write_bytes("switch.json", &bytes));
+    for pass in 0..2 {
+        c.open(panel)
+            .tab("Presets")
+            .click("nav_library")
+            .click("switch.json");
+        if pass == 1 {
+            assert!(!c.open(panel).shows("Reading JSON"));
+        }
+        c.wait(Duration::from_secs(3));
+        assert!(
+            c.open(panel)
+                .shows("Skipped links to furniture in other rooms.")
+        );
+        assert!(c.plugin().library.keep_links);
+        assert!(c.question().is_none());
+        c.open(panel).click("Back");
+    }
+    assert_eq!(Storage.read_bytes("switch.json"), Some(bytes));
+    c.enter_room("Source room");
+    c.room_is_mine();
+    c.when(|| Furniture.with_id(55.into()), Some(item(55, "lamp", 7)));
+    c.open(panel)
+        .tab("Presets")
+        .click("nav_library")
+        .click("switch.json");
+    c.wait(Duration::from_secs(3));
+    let story = c.open(panel).story();
+    assert!(
+        story.contains("Keeping 1 outside link in this room."),
+        "{story}"
+    );
+    assert!(!story.contains("Skipped links"));
+}
+
+#[test]
 fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
     let code = "wf_act_toggle_state";
     let fixture = json!({
@@ -231,7 +324,17 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
             "secondItems":[{"index":0,"furniId":2,"className":"chair"}]
         }}]}
     });
-    for remove in ["before click", "after drop", "never", "ignore outside"] {
+    for remove in [
+        "before click",
+        "after drop",
+        "never",
+        "ignore outside",
+        "another room",
+    ] {
+        let mut fixture = fixture.clone();
+        if remove == "another room" {
+            fixture["wired"]["effects"][0]["outside"]["roomId"] = json!(2);
+        }
         let mut c = Client::with(EasyBuild::default());
         c.room_is_mine();
         c.when(|| Wired.can_edit(), true);
@@ -262,6 +365,11 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
         }
         c.open(EasyBuild::PANEL).click("From clipboard");
         c.wait(Duration::from_secs(3));
+        assert_eq!(
+            c.open(EasyBuild::PANEL)
+                .shows("Skipped links to furniture in other rooms."),
+            remove == "another room"
+        );
         assert!(c.click_tile((3, 4)).is_cancelled());
         c.wait(Duration::from_secs(1));
         if remove == "before click" {
@@ -291,7 +399,7 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
         c.wait(Duration::from_secs(1));
         if remove == "after drop" {
             assert!(!c.done().iter().any(|s| s.contains("UpdateAction")));
-        } else if remove == "ignore outside" {
+        } else if matches!(remove, "ignore outside" | "another room") {
             assert!(c.did(|| Outgoing::UpdateAction.send(((700, 0, "", 0), (0, 0, 0, 0, 0)))));
         } else {
             assert!(c.did(|| {

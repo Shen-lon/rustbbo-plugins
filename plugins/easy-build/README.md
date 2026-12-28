@@ -12,7 +12,7 @@ Ezbuilder follows your hotel language and supports English, Spanish, Portuguese,
 3. In **Library**, click a preset name or choose **Last copy**. To import a G-Preset JSON file, copy its contents and choose **From clipboard**.
 4. Position and rotate the preview. Check the furniture requirements and confirm the paste. You need editing rights and access to the items through your inventory or Builders' Club.
 
-WIRED inspection rights let you read the WIRED setup when copying. **Keep outside links** preserves links to furniture outside the preset when copying and pasting within the same room.
+WIRED inspection rights let you read the WIRED setup when copying. **Keep outside links** preserves WIRED links to furniture outside the preset in the original room. In another room, Ezbuilder automatically skips those links and shows a note in the preview. Your saved preset and Library setting stay unchanged.
 
 Paste and Duplicate use the saved furniture states. To set states directly, turn on **Settings → WIRED Inspect**. This requires WIRED editing rights and the room's `@state` variable. The setting starts off and resets when you leave the room.
 
@@ -31,6 +31,18 @@ Ezbuilder highlights up to 5,000 selected pieces. If the selection is too scatte
 
 New installations start with **Prefer Builders' Club**. Ezbuilder uses inventory when BC cannot supply a piece. Updates keep your saved choice. You can change it under **Settings → Furniture source**. Automatic stacking defaults to a 4 × 4 tile. Keep a spare available and leave space for it.
 
+Open a preset in **Presets → Library**. With **Prefer Builders' Club** or **Builders' Club only**, choose **Force inventory by type**. Search by class name, select the types you want to supply yourself and click **Done**. You need all copies of each selected type, even for a partial paste. Add missing items and choose **Check again**, or clear the selection. This choice applies to the current paste only.
+
+After **Paste here**, a WIRED preset may briefly show **Preparing the stack tile**. Ezbuilder tracks room changes throughout placement and state adjustments. For large inventories, it checks quantities by type and looks up each item just before placing it. You can choose **Stop pasting** during preparation.
+
+Before configuring WIREDs, Ezbuilder tries to place one temporary `wf_cnd_has_var` per occupied trigger tile from your chosen source. Triggers sharing a tile share one condition. If no spare is available, setup continues. After moving the triggers, Ezbuilder returns the extra conditions it placed.
+
+If a confirmed item disappears, choose **Continue** to skip it and the remaining WIRED settings that need it. Check any links already saved. **Stop pasting** leaves the remaining triggers parked.
+
+When setup finishes, Ezbuilder moves the remaining triggers to their saved positions, even after a skip. Skipped settings can leave a WIRED stack incomplete when its trigger activates. Use **Retry** to fix a failed step before continuing.
+
+In someone else’s room, Ezbuilder can use a temporary Builders’ Club stack tile if the hotel lets you borrow it. To use an existing tile there, choose one you own.
+
 If a temporary stack tile hasn’t appeared after eight seconds, check the indicated spot and any Builders’ Club prompt. If the tile is still missing, place one outside the work area. Choose its size and click **Done**. Ezbuilder checks the room without sending a second drop.
 
 When you open **Replace** with no selection, both **Items** and **Area** are off. Click the selected option again to stop picking. You can place a stack tile from inventory or Builders’ Club even with a picker on.
@@ -38,6 +50,8 @@ When you open **Replace** with no selection, both **Items** and **Area** are off
 **Replace & pick up originals** collects each unstackable original just before placing its replacement. Ezbuilder waits for the room to confirm pickup. A failed placement can leave that spot empty. Other originals stay until Ezbuilder verifies the replacements. **Place only** keeps every original unless you confirm pickup separately.
 
 Protected pieces such as `cine_tile` keep their default state. In a mixed pattern, **Force original state** still applies to each editable piece. Turn it off to use the states you sampled.
+
+Room owners and group admins can return Builders’ Club items through **Pick up** and **Replace & pick up originals**. Deselect other players’ personal furniture first. If pickup is blocked, Ezbuilder shows the reason.
 
 Pick up and Replace continue when an original only changes state. For example, picking up one tile can switch the tile next to it. Ezbuilder still stops if the next piece moves, turns, changes owner or disappears.
 

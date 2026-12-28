@@ -35,7 +35,11 @@ impl Outside {
 }
 
 impl Preset {
-    pub fn forget_outside(&mut self) {
+    // Apply the Library preference to this paste only. Outside IDs are
+    // scoped to each row's source room, even if a destination ID matches.
+    // Leave invalid room IDs for the normal validation error.
+    pub fn filter_outside(&mut self, room: i32, keep: bool) -> bool {
+        let mut skipped_foreign = false;
         let w = &mut self.wired;
         for rows in [
             &mut w.effects,
@@ -46,9 +50,19 @@ impl Preset {
             &mut w.variables,
         ] {
             for row in rows {
-                row.outside = None;
+                if !keep {
+                    row.outside = None;
+                } else if row
+                    .outside
+                    .as_ref()
+                    .is_some_and(|links| links.room_id > 0 && links.room_id != room)
+                {
+                    row.outside = None;
+                    skipped_foreign = true;
+                }
             }
         }
+        skipped_foreign
     }
 
     fn outside(&self) -> impl Iterator<Item = &Outside> {
@@ -126,7 +140,7 @@ fn check<'a>(links: impl Iterator<Item = &'a Outside>) -> Result<(), String> {
     for row in links {
         if row.room_id != room.id {
             return Err(format!(
-                "These links belong to room {}. Open that room or turn off Keep outside links on the Library tab.",
+                "These links belong to room {}. Reopen the preset to check links in the current room.",
                 row.room_id
             ));
         }

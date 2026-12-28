@@ -123,15 +123,21 @@ impl Import {
         } else {
             self.parking_area()
         };
-        crate::space::Space::find(info, at, self.recipe.trigger_count, self.options, |t| {
-            Some(t) == info.door || self.reserved(t) || existing.is_some_and(|a| a.contains(t))
-        })
+        crate::space::Space::find_on(
+            &self.floor,
+            info,
+            at,
+            self.recipe.trigger_count,
+            self.options,
+            |t| Some(t) == info.door || self.reserved(t) || existing.is_some_and(|a| a.contains(t)),
+        )
     }
 
     pub(super) fn trigger_space(
         &self,
         info: &RoomInfo,
         at: Tile,
+        floor: &crate::space::Floor,
     ) -> Result<Option<Staging>, String> {
         let existing = if self.options.drop_spare {
             None
@@ -142,7 +148,7 @@ impl Import {
             drop_spare: false,
             ..self.options
         };
-        crate::space::Space::find(info, at, self.recipe.trigger_count, options, |t| {
+        crate::space::Space::find_on(floor, info, at, self.recipe.trigger_count, options, |t| {
             Some(t) == info.door || self.reserved(t) || existing.is_some_and(|a| a.contains(t))
         })
         .map(|space| space.staging)
@@ -158,19 +164,26 @@ impl Import {
             self.parking = None;
             return;
         }
-        self.parking = crate::space::Space::spare(info, near, code, |t| {
-            self.reserved(t) || self.staging.as_ref().is_some_and(|s| s.contains(t))
+        self.parking = placement::stack_size(code).and_then(|size| {
+            crate::space::Space::empty_on(&self.floor, info, near, &[size], None, |t| {
+                self.reserved(t) || self.staging.as_ref().is_some_and(|s| s.contains(t))
+            })
+            .map(|(at, _)| at)
         });
     }
 
-    pub(super) fn validate_space(&mut self, info: &RoomInfo) -> Result<(), String> {
+    pub(super) fn validate_space(
+        &self,
+        info: &RoomInfo,
+        floor: &crate::space::Floor,
+    ) -> Result<(), String> {
         if self.recipe.trigger_count > 0 {
             let at = self
                 .staging
                 .as_ref()
                 .and_then(Staging::anchor)
                 .ok_or("Choose a spot for the triggers.")?;
-            let fresh = self.trigger_space(info, at)?;
+            let fresh = self.trigger_space(info, at, floor)?;
             if fresh.as_ref().map(|s| (&s.tiles, s.height))
                 != self.staging.as_ref().map(|s| (&s.tiles, s.height))
             {
@@ -267,7 +280,7 @@ impl Import {
                     }
                 }
                 Err(_) if self.options.drop_spare => {
-                    self.staging = self.trigger_space(&info, tile)?;
+                    self.staging = self.trigger_space(&info, tile, &self.floor)?;
                     self.auto_spare(&info, tile);
                 }
                 Err(why) => return Err(why),
@@ -366,7 +379,7 @@ impl Import {
                 self.parking = None;
                 self.helper = None;
             }
-            if self.staging.is_some() && self.validate_space(&info).is_err() {
+            if self.staging.is_some() && self.validate_space(&info, &self.floor).is_err() {
                 self.staging = None;
             }
             self.direct = self.direct_landing(origin, &info);

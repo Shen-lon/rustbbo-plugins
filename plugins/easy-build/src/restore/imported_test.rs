@@ -126,7 +126,14 @@ fn reject_wrong_room_missing_parent_and_field_then_resolve_on_retry() {
     };
     let mut map = Variables::new();
     let resolve = |catalog: &Catalog, map: &mut Variables| {
-        recipe.resolve(&p, catalog, map, &BTreeSet::new(), &Ids::new())
+        recipe.resolve(
+            &p,
+            catalog,
+            map,
+            &BTreeSet::new(),
+            &Ids::new(),
+            &BTreeSet::new(),
+        )
     };
     let why = resolve(&catalog, &mut map).unwrap_err();
     assert!(why.contains("points") && why.contains("WIRED #2"));
@@ -195,6 +202,7 @@ fn local_creator_can_share_an_external_id_even_in_a_partial_paste() {
             &mut map,
             &BTreeSet::new(),
             &Ids::from([(7, 123)]),
+            &BTreeSet::new(),
         )
         .unwrap();
     assert_eq!(map["s100101-2147400101-1"], "s81-123-1");

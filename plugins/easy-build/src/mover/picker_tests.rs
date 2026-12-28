@@ -141,6 +141,103 @@ fn pickup_hides_floor_and_wall_then_restores_both_before_the_first_request() {
 }
 
 #[test]
+fn group_admin_returns_club_items_with_a_different_owner_one_at_a_time() {
+    let mut floor = lamp(i32::MAX - 80, 4, 4, 1.);
+    floor.owner_id = 100;
+    let mut wall = lamp(i32::MAX - 90, 1, 1, 0.);
+    wall.id.on_wall = true;
+    wall.class.on_wall = true;
+    wall.tile = None;
+    wall.owner_id = 0;
+    let mut c = room(&[floor.clone(), wall.clone()]);
+    c.change_room(|r| r.rights = RoomRights::Admin);
+    c.open(MAIN)
+        .tab("Build tools")
+        .click("nav_pickup")
+        .pick("Multi-select", "Items");
+    pick(&mut c, &floor);
+    pick(&mut c, &wall);
+    c.open(MAIN).click("Preview pickup");
+    assert!(!c.did(|| floor.pick_up()));
+    c.open(MAIN).click("Confirm pickup");
+    assert!(c.plugin().mover.running(), "{}", c.open(MAIN).story());
+    c.wait(TICK);
+    assert!(c.did(|| floor.pick_up()));
+    assert!(!c.did(|| wall.pick_up()));
+    c.when(|| Furniture.with_id(floor.id), None);
+    c.happens(FurniRemoved { furni: floor });
+    c.wait(TICK);
+    assert!(c.did(|| wall.pick_up()));
+    c.when(|| Furniture.with_id(wall.id), None);
+    c.happens(FurniRemoved { furni: wall });
+    c.wait(TICK);
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("Furniture.pick_up("))
+            .count(),
+        2
+    );
+    assert!(!c.plugin().mover.running());
+    assert!(c.open(MAIN).shows("2 confirmed"));
+}
+
+#[test]
+fn pickup_checks_the_entire_selection_and_explains_blocked_items() {
+    for (rights, id, reason) in [
+        (RoomRights::Member, i32::MAX - 42, "group admin"),
+        (RoomRights::Rights, i32::MAX - 42, "group admin"),
+        (RoomRights::Admin, 33, "another player's furniture"),
+    ] {
+        let mine = lamp(1, 3, 4, 1.);
+        let mut other = lamp(id, 4, 4, 0.);
+        other.owner_id = 100;
+        let mut c = room(&[mine.clone(), other.clone()]);
+        c.change_room(|r| r.rights = rights);
+        start(&mut c);
+        pick(&mut c, &mine);
+        pick(&mut c, &other);
+        c.open(MAIN)
+            .click("nav_pickup")
+            .click("Preview pickup")
+            .click("Confirm pickup");
+        c.wait(TICK);
+        let panel = c.open(MAIN).story();
+        assert!(
+            panel.contains(reason) && panel.contains("Preview pickup"),
+            "{panel}"
+        );
+        assert!(!c.did(|| mine.pick_up()) && !c.did(|| other.pick_up()));
+        assert!(!c.plugin().mover.running());
+    }
+}
+
+#[test]
+fn losing_group_admin_rights_stops_before_the_next_club_pickup() {
+    let mut first = lamp(i32::MAX - 21, 3, 4, 1.);
+    first.owner_id = 100;
+    let mut next = lamp(i32::MAX - 22, 4, 4, 0.);
+    next.owner_id = 100;
+    let mut c = room(&[first.clone(), next.clone()]);
+    c.change_room(|r| r.rights = RoomRights::Admin);
+    start(&mut c);
+    pick(&mut c, &first);
+    pick(&mut c, &next);
+    c.open(MAIN)
+        .click("nav_pickup")
+        .click("Preview pickup")
+        .click("Confirm pickup");
+    c.wait(TICK);
+    assert!(c.did(|| first.pick_up()));
+    c.change_room(|r| r.rights = RoomRights::Member);
+    c.when(|| Furniture.with_id(first.id), None);
+    c.wait(TICK);
+    assert!(!c.did(|| next.pick_up()));
+    assert!(c.open(MAIN).shows("Stopped after 1 of 2"));
+    assert!(!c.plugin().mover.running());
+}
+
+#[test]
 fn pickup_continues_when_the_next_item_switches_state() {
     let items: Vec<_> = (1..=13).map(|id| lamp(id, id, 3, 0.)).collect();
     let mut c = room(&items);

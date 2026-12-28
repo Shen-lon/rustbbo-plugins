@@ -66,6 +66,9 @@ fn missing_spare_resumes_the_same_item_before_and_after_the_drop() {
             furni: tile(81, 1.),
         });
         c.when(|| Inventory.furni(), vec![owned(-9, FOUR)]);
+        c.happens(FurniArrived {
+            furni: owned(-9, FOUR),
+        });
         c.wait(SECOND);
         assert!(c.did(|| Inventory.place_at(-9, (1, 1))), "{:?}", c.done());
         let lamp = Furni {
@@ -284,11 +287,15 @@ fn only_floor_items_never_drop_a_spare_and_blocked_footprints_can_retry() {
     assert!(changed(&c, 1000, &roller, cyan(78)));
     c.open(PANEL).click("Paste here");
     // A second obstruction after confirmation still has a safe retry.
-    c.when(|| Furniture.all(), vec![other]);
+    c.when(|| Furniture.all(), vec![other.clone()]);
+    c.happens(FurniAdded {
+        furni: other.clone(),
+    });
     c.wait(SECOND);
     assert!(c.open(PANEL).shows("Clear the floor"), "{:?}", c.done());
     assert!(!c.did(|| Outgoing::PlaceObject.send("-1 7 7 2".to_string())));
     c.when(|| Furniture.all(), vec![]);
+    c.happens(FurniRemoved { furni: other });
     c.open(PANEL).click("Retry");
     c.wait(SECOND);
     assert!(c.did(|| Outgoing::PlaceObject.send("-1 7 7 2".to_string())));
@@ -385,7 +392,8 @@ fn a_late_obstruction_cannot_start_a_mixed_paste_or_paint_the_lamp_red() {
         tile: Some((2, 4).into()),
         ..Default::default()
     };
-    c.when(|| Furniture.all(), vec![rug]);
+    c.when(|| Furniture.all(), vec![rug.clone()]);
+    c.happens(FurniAdded { furni: rug });
     c.open(PANEL).click("Paste here");
     c.wait(SECOND);
     assert!(c.open(PANEL).shows("Red items need empty floor"));

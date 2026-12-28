@@ -137,6 +137,8 @@ enum Task {
 }
 
 pub(crate) struct Run {
+    pub condition_source: crate::supply::Source,
+    pub floor: crate::space::Floor,
     pub terrain: crate::terrain::Terrain,
     pub colors: crate::colors::Colors,
     pub origin: Tile,
@@ -151,7 +153,7 @@ pub(crate) struct Run {
     check_triggers: bool,
     live: Ids,
     // Reverse membership for duplicate confirmations and room removal events.
-    confirmed: BTreeSet<i32>,
+    confirmed: Ids,
     // A piece moved from elsewhere in the room is not a new placement.
     // Share one ID snapshot across the batch, including any sample pieces.
     prior_floor: Option<BTreeSet<i32>>,
@@ -167,7 +169,7 @@ pub(crate) struct Run {
     skippable: bool,
     skipped_variables: BTreeSet<String>,
     uncertain: BTreeSet<(Tile, String)>,
-    pub lost_item: bool,
+    removals: partial::Removals,
     /// On cancel let an active snapshot restore itself before discarding it.
     pub stopping: bool,
 }
@@ -204,7 +206,7 @@ impl Run {
             p,
             sizes,
             self.staging.as_ref().and_then(Staging::anchor),
-            self.skipped == 0,
+            matches!(recipe.steps.get(self.cursor), Some(Op::Release(i)) if self.live.contains_key(&p.furni[*i].id)),
         )
     }
 
@@ -238,7 +240,9 @@ impl Run {
 
     pub fn new(origin: Tile, base: f32, helper: Option<Furni>, staging: Option<Staging>) -> Self {
         Self {
+            condition_source: Default::default(),
             terrain: Default::default(),
+            floor: Default::default(),
             origin,
             base,
             floor_base: base,
@@ -249,7 +253,7 @@ impl Run {
             check_triggers: false,
             colors: Default::default(),
             live: Ids::new(),
-            confirmed: BTreeSet::new(),
+            confirmed: Ids::new(),
             prior_floor: None,
             variables: Variables::new(),
             configured_addons: Ids::new(),
@@ -263,7 +267,7 @@ impl Run {
             skippable: false,
             skipped_variables: BTreeSet::new(),
             uncertain: BTreeSet::new(),
-            lost_item: false,
+            removals: Default::default(),
             stopping: false,
         }
     }
@@ -273,7 +277,13 @@ impl Run {
         let Some(prior) = &mut self.prior_floor else {
             return;
         };
-        if f.id.on_wall || prior.contains(&f.id.number) {
+        if f.id.on_wall
+            || prior.contains(&f.id.number)
+            || self
+                .staging
+                .as_ref()
+                .is_some_and(|s| s.expecting_condition(f))
+        {
             return;
         }
         if let Task::Place(task) = &mut self.task
@@ -298,22 +308,48 @@ impl Run {
         }
     }
     pub fn gone(&mut self, f: &OwnedFurni) {
+        if let Some(stage) = &mut self.staging {
+            stage.condition_gone(f);
+        }
         if let Task::Place(task) = &mut self.task {
             task.gone(f)
         }
     }
     pub fn removed(&mut self, f: &Furni) {
+        if let Some(stage) = &mut self.staging {
+            stage.removed(f);
+        }
         if !f.id.on_wall
             && let Some(prior) = &mut self.prior_floor
         {
             prior.remove(&f.id.number);
         }
-        if !self.stopping && !f.id.on_wall && self.confirmed.contains(&f.id.number) {
-            self.lost_item = true;
-            self.paused = Some(format!(
-                "Item {} was removed. Stop pasting to protect WIRED links.",
-                f.id.number
-            ));
+        if !f.id.on_wall
+            && let Some(&saved) = self.confirmed.get(&f.id.number)
+            && self.live.remove(&saved).is_some()
+        {
+            // Detach immediately. A later drop with the same room ID must
+            // never inherit links or a snapshot from this confirmation.
+            self.colors.remove(f.id.number);
+            self.configured_addons.remove(&saved);
+            if let Some(stage) = &mut self.staging {
+                stage.release(f.id.number);
+            }
+            if let Task::Write(w) = &mut self.task {
+                w.pose.forget_removed(f.id);
+            }
+            if !self.stopping {
+                self.removals.missing.insert(saved);
+                if self.removals.pending == 0 {
+                    self.removals.previous = self.paused.take();
+                }
+                self.removals.pending += 1;
+                let mut label = format!("{} · #{}", f.class.code, f.id.number);
+                if self.removals.pending > 1 {
+                    label.push_str(&format!(" (+{})", self.removals.pending - 1));
+                }
+                self.paused = Some(label);
+            }
         }
     }
     pub fn receive(&mut self, packet: &PacketIn) {
@@ -337,6 +373,17 @@ impl Run {
     // A previous choice to skip ordinary placement errors never authorizes
     // skipping a WIRED write, a catalog refresh or a parked trigger.
     pub fn review(&self, recipe: &Recipe, p: &Preset) -> Option<&'static str> {
+        if self.lost_item() {
+            return Some("Furniture removed");
+        }
+        if self
+            .staging
+            .as_ref()
+            .and_then(Staging::condition_tile)
+            .is_some()
+        {
+            return Some("Trigger condition placement failed");
+        }
         match recipe.steps.get(self.cursor)? {
             Op::Place(i) if p.furni[*i].is_trigger() => Some("Trigger placement failed"),
             Op::Release(_) => Some("Trigger move failed"),
@@ -347,7 +394,7 @@ impl Run {
     }
 
     pub fn skip_pending(&self) -> bool {
-        self.paused.is_some() && self.skippable && !self.stopping && !self.lost_item
+        self.paused.is_some() && self.skippable && !self.stopping && !self.lost_item()
     }
 
     pub fn can_skip(&self) -> bool {
@@ -388,7 +435,7 @@ impl Run {
     }
 
     pub fn retry(&mut self) {
-        if self.lost_item {
+        if self.lost_item() {
             return;
         }
         self.paused = None;
@@ -548,6 +595,14 @@ impl Run {
         if self.stopping {
             return "Restoring snapshot furniture…".into();
         }
+        if let Some(at) = self.staging.as_ref().and_then(Staging::condition_tile) {
+            return format!(
+                "Placing {} on the trigger tile at ({}, {}).",
+                crate::staging::CONDITION,
+                at.x,
+                at.y
+            );
+        }
         if let Some(Op::Release(i)) = recipe.steps.get(self.cursor) {
             let f = &p.furni[*i];
             let id = self.live.get(&f.id).copied().unwrap_or_default();
@@ -577,7 +632,13 @@ impl Run {
         }
     }
 
-    fn verify_staging(&mut self, op: Op, p: &Preset, recipe: &Recipe) -> Result<(), String> {
+    fn verify_staging(
+        &mut self,
+        op: Op,
+        p: &Preset,
+        recipe: &Recipe,
+        floor: &crate::space::Floor,
+    ) -> Result<(), String> {
         if recipe.trigger_count > 0 && self.cursor >= recipe.floor_end {
             let stage = self
                 .staging
@@ -593,7 +654,7 @@ impl Run {
             }
         }
         if self.check_triggers && !self.stopping && !matches!(op, Op::Release(_)) {
-            recipe.check_existing_triggers(self.origin)?;
+            recipe.check_existing_triggers(self.origin, floor)?;
             self.check_triggers = false;
         }
         // Check the live set between operations. During a drop or move the
@@ -608,15 +669,15 @@ impl Run {
                     Op::Refresh => false,
                 };
                 if self.working.is_some() && matches!(op, Op::Place(_)) {
-                    stage.preparing(self.helper.as_ref().map(|f| f.id))?;
+                    stage.preparing(self.helper.as_ref().map(|f| f.id), floor)?;
                 } else {
-                    stage.check(verify)?;
+                    stage.check(verify, floor)?;
                 }
             } else if matches!((&self.task, op), (Task::Place(t), Op::Place(i)) if !t.sent() && p.furni[i].is_trigger())
             {
-                stage.preparing(self.helper.as_ref().map(|f| f.id))?;
+                stage.preparing(self.helper.as_ref().map(|f| f.id), floor)?;
             } else if matches!(&self.task, Task::Write(w) if matches!(w.ack, Ack::Staging)) {
-                stage.check(false)?;
+                stage.check(false, floor)?;
             }
         }
         Ok(())
@@ -674,7 +735,9 @@ impl Run {
                 Task::Place(Box::new(task))
             }
             Op::Release(i) => {
-                if self.stopping || self.saved != recipe.saves || self.live.len() != p.furni.len() {
+                // Release steps come after all saves. A deliberate skip advances
+                // the cursor just like a receipt, but must not prevent movement.
+                if self.stopping || self.lost_item() {
                     return Err(
                         "Triggers must stay parked until all WIRED saves are confirmed.".into(),
                     );
@@ -765,9 +828,10 @@ impl Run {
         let now = Clock.open_for();
         // A failed task can be skipped before it takes the previous tile.
         // Never let that bypass cleanup at the end of a placement batch.
-        if !matches!(recipe.steps.get(self.cursor), Some(Op::Place(_)))
-            && !matches!(recipe.steps.get(self.cursor), Some(Op::Release(_)) if self.skipped == 0)
-            && let Some(helper) = &mut self.working
+        if !matches!(
+            recipe.steps.get(self.cursor),
+            Some(Op::Place(_) | Op::Release(_))
+        ) && let Some(helper) = &mut self.working
         {
             if !helper.restore(now)? {
                 return Ok(false);
@@ -777,14 +841,58 @@ impl Run {
         let Some(&op) = recipe.steps.get(self.cursor) else {
             return Ok(true);
         };
-        if self.skipped > 0 && matches!(op, Op::Release(_)) {
-            // An incomplete layout must never be activated.
-            return Ok(true);
+        if self.removals.excludes(op, recipe, p) {
+            match &mut self.task {
+                // A sent write still owns the next receipt. Drain it and
+                // restore surviving snapshot items before advancing.
+                Task::Write(w) => {
+                    if matches!(w.ack, Ack::Staging) {
+                        w.restore(Ok(()));
+                    }
+                }
+                _ => {
+                    if let Task::Release(pose) = &mut self.task {
+                        pose.cancel();
+                    }
+                    if matches!(op, Op::Save(..)) {
+                        self.skipped += 1;
+                    }
+                    self.task = Task::Idle;
+                    self.cursor += 1;
+                    return Ok(false);
+                }
+            }
+        }
+        if let Op::Release(i) = op
+            && self.skipped > 0
+            && !self.live.contains_key(&p.furni[i].id)
+        {
+            // The drop itself was skipped. No confirmed tile exists to move.
+            // Leave all other release steps and final helper cleanup intact.
+            self.cursor += 1;
+            return Ok(false);
         }
         let next = recipe.steps.get(self.cursor + 1);
-        self.verify_staging(op, p, recipe)?;
+        let floor = self.floor.clone();
+        // All saved drops and helper restoration precede the first WIRED
+        // write. Keep the cursor here until the temporary drop is confirmed.
+        if !self.stopping
+            && matches!(op, Op::Save(..) | Op::Refresh)
+            && matches!(self.task, Task::Idle)
+            && let Some(stage) = &mut self.staging
+            && let Some(prior) = &self.prior_floor
+            && !stage.prepare_conditions(self.condition_source, now, prior, &floor)?
+        {
+            return Ok(false);
+        }
+        self.verify_staging(op, p, recipe, &floor)?;
         if matches!(self.task, Task::Idle) {
             self.task = self.start_task(op, p, recipe, inventory, now)?;
+            match &mut self.task {
+                Task::Write(w) => w.pose.floor = Some(self.floor.clone()),
+                Task::Release(pose) => pose.floor = Some(self.floor.clone()),
+                _ => {}
+            }
         }
         match (&mut self.task, op) {
             (Task::Place(t), Op::Place(i)) => {
@@ -792,9 +900,9 @@ impl Run {
                 // Run::new is also used to preview the order without a room.
                 // Read the initial IDs only when the first placement starts.
                 let prior = self.prior_floor.get_or_insert_with(|| {
-                    Furniture
-                        .all()
-                        .into_iter()
+                    floor
+                        .items()
+                        .iter()
                         .filter(|f| !f.id.on_wall)
                         .map(|f| f.id.number)
                         .collect()
@@ -811,6 +919,7 @@ impl Run {
                         self.staging.as_ref(),
                         Some(&self.terrain),
                         Some(prior),
+                        &floor,
                     )
                     .map_err(|why| {
                         self.skippable = !f.is_trigger() || !t.sent();
@@ -822,7 +931,7 @@ impl Run {
                 if self.stopping {
                     return Ok(true);
                 }
-                if self.confirmed.contains(&id) {
+                if self.confirmed.contains_key(&id) {
                     return Err("A room ID was assigned twice. Stop pasting.".into());
                 }
                 self.skippable = true;
@@ -840,7 +949,7 @@ impl Run {
                 .inspect_err(|_| t.cancel())?;
                 self.skippable = false;
                 self.live.insert(f.id, id);
-                self.confirmed.insert(id);
+                self.confirmed.insert(id, f.id);
                 prior.insert(id);
                 if f.is_trigger() {
                     self.staging
@@ -871,13 +980,21 @@ impl Run {
                     .release(id);
             }
             (Task::Write(w), Op::Save(kind, i)) => {
-                match w.tick(now, recipe.row(p, kind, i).0, self.staging.as_ref()) {
+                let row = recipe.row(p, kind, i).0;
+                match w.tick(now, row, self.staging.as_ref()) {
                     Ok(false) => return Ok(false),
+                    Ok(true) | Err(_)
+                        if matches!(w.ack, Ack::Finished)
+                            && self.removals.blocked.contains(&row.wired_id) =>
+                    {
+                        self.skipped += 1;
+                    }
                     Ok(true) => {
                         self.saved += 1;
-                        if kind == Kind::Addon {
-                            let saved = p.wired.addons[i].wired_id;
-                            self.configured_addons.insert(saved, self.live[&saved]);
+                        if kind == Kind::Addon
+                            && let Some(&id) = self.live.get(&row.wired_id)
+                        {
+                            self.configured_addons.insert(row.wired_id, id);
                         }
                     }
                     Err(why) => {
@@ -915,6 +1032,7 @@ impl Run {
                     &mut self.variables,
                     &self.skipped_variables,
                     &self.configured_addons,
+                    &self.removals.blocked,
                 )?;
                 for message in notices {
                     Chat.notice(message);

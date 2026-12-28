@@ -127,13 +127,19 @@ pub(crate) fn occupies(f: &Furni, tile: Tile) -> bool {
 
 /// Room.height masks the stack's blocked bit. Even a matching height,
 /// including zero, can be on top of furniture that needs a stack tile.
-pub(crate) fn needs_helper(tile: Tile, z: f32, top: f32, size: (i32, i32)) -> bool {
+pub(crate) fn needs_helper_on(
+    tile: Tile,
+    z: f32,
+    top: f32,
+    size: (i32, i32),
+    floor: &crate::space::Floor,
+) -> bool {
     !same_level(top, z)
         || Room
             .floor_height(tile)
             .is_some_and(|floor| top > floor + 0.0051)
         || !Furniture.near(tile, 0).is_empty()
-        || Furniture.all().iter().any(|f| overlaps(f, tile, size))
+        || floor.items().iter().any(|f| overlaps(f, tile, size))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -269,7 +275,7 @@ enum Adjustment {
     Lift(f32),
 }
 
-/// Only a tile explicitly selected by the user can be moved by this helper.
+/// A helper is either a selected room tile or a confirmed temporary drop.
 /// A pending move and height request each require a matching room update.
 #[derive(Debug)]
 pub(crate) struct Helper {
@@ -310,10 +316,23 @@ impl Helper {
         *slot = Some(next);
     }
 
+    /// An existing tile may be somebody else's loan. Keep the stricter
+    /// ownership check for manual picks and automatic room searches.
+    pub fn select(f: &Furni) -> Result<Self, String> {
+        Self::from_tile(f, RoomInfo::is_mine)
+    }
+
+    /// The job has already validated the selection or matched a fresh
+    /// placement receipt. A BC loan can be recorded under the room owner
+    /// even when the hotel let a group admin place it.
     pub fn new(f: &Furni) -> Result<Self, String> {
+        Self::from_tile(f, RoomInfo::can_build)
+    }
+
+    fn from_tile(f: &Furni, allow_club: fn(&RoomInfo) -> bool) -> Result<Self, String> {
         let owner = player()?;
         let room = Room.info().ok_or("Leave the tile in the room.")?;
-        if !is_helper(f) || !(f.owner_id == owner || (club_id(f.id.number) && room.is_mine())) {
+        if !is_helper(f) || !(f.owner_id == owner || (club_id(f.id.number) && allow_club(&room))) {
             return Err("Select one of your stack tiles or a club tile in your own room.".into());
         }
         if !(0.0..=MAX_STACK).contains(&f.height) {
@@ -477,6 +496,17 @@ impl Helper {
         height: f32,
         item: (i32, i32),
     ) -> Result<bool, String> {
+        self.prepare_on(now, tile, height, item, &crate::space::Floor::default())
+    }
+
+    pub fn prepare_on(
+        &mut self,
+        now: Duration,
+        tile: Tile,
+        height: f32,
+        item: (i32, i32),
+        room: &crate::space::Floor,
+    ) -> Result<bool, String> {
         let (w, l) = if matches!(self.direction, Direction::East | Direction::West) {
             (self.size.1, self.size.0)
         } else {
@@ -512,9 +542,21 @@ impl Helper {
             let c = if self.size == (1, 1) {
                 covering(tile, self.size, self.direction, floor)
             } else {
-                let items = Furniture.all();
+                let items = room.items();
+                // All possible anchors are in this small rectangle, including
+                // the other orientation. Check the room once for overhangs,
+                // instead of scanning it again for every candidate anchor.
+                let side = self.size.0.max(self.size.1);
+                let first = Tile {
+                    x: tile.x - side + 1,
+                    y: tile.y - side + 1,
+                };
+                let nearby: Vec<_> = items
+                    .iter()
+                    .filter(|f| f.id != self.id && overlaps(f, first, (side, side)))
+                    .collect();
                 preferred_cover(tile, self.size, self.direction, item, floor, |at| {
-                    !items.iter().any(|f| f.id != self.id && occupies(f, at))
+                    !nearby.iter().any(|f| occupies(f, at))
                 })
             }
             .ok_or_else(|| {

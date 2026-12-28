@@ -387,7 +387,7 @@ impl Mover {
         if self.selected.contains_key(&f.id) {
             return Err("Choose a stack tile outside the selection.".into());
         }
-        placement::Helper::new(f)?;
+        placement::Helper::select(f)?;
         self.helper = Some(f.clone());
         self.revision = self.revision.wrapping_add(1);
         self.mode = Mode::Adjust;

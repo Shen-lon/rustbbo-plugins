@@ -85,7 +85,14 @@ fn check(
     current: &Catalog,
 ) -> Result<(Variables, BTreeSet<String>), String> {
     let mut map = Variables::from([("stale".into(), "999".into())]);
-    let result = recipe.resolve(p, current, &mut map, &BTreeSet::new(), &Ids::new());
+    let result = recipe.resolve(
+        p,
+        current,
+        &mut map,
+        &BTreeSet::new(),
+        &Ids::new(),
+        &BTreeSet::new(),
+    );
     if result.is_err() {
         assert!(map.is_empty());
     }
@@ -212,6 +219,7 @@ fn copied_reference_and_existing_variable_use_different_creators_in_one_paste() 
             &mut map,
             &BTreeSet::new(),
             &Ids::from([(2, 303)]),
+            &BTreeSet::new(),
         )
         .unwrap();
     assert_eq!(map["s51-43-2\t2"], "s77-303-2\t2");
@@ -330,4 +338,82 @@ fn copy_outside_creator_then_paste_across_rooms_sends_one_notice_and_the_live_fi
     let expected = b"s72-400-1\t2";
     assert!(w.bytes.windows(expected.len()).any(|b| b == expected));
     assert!(!w.bytes.windows(6).any(|b| b == b"100301"));
+}
+
+#[test]
+fn removed_room_variable_skips_only_its_consumers_and_never_uses_a_namesake() {
+    let _c = Client::with(EasyBuild::default());
+    let (p, recipe) = prepare(
+        serde_json::from_value(json!({
+            "furni":[
+                {"id":1,"className":"wf_var_room","location":{"x":0,"y":0}},
+                {"id":2,"className":OUTPUT,"location":{"x":1,"y":0}},
+                {"id":3,"className":OUTPUT,"location":{"x":2,"y":0}},
+                {"id":4,"className":"lamp","location":{"x":3,"y":0}},
+                {"id":5,"className":"wf_act_call_stacks","location":{"x":4,"y":0}}
+            ],
+            "wired":{
+                "variables":[{"wiredId":1,"config":"points"}],
+                "variables_map":{"points":"51","other":"52"},
+                "addons":[{"wiredId":2,"variableIds":["51"]},{"wiredId":3,"variableIds":["52"]}],
+                "effects":[{"wiredId":5,"items":[4]}]
+            }
+        }))
+        .unwrap(),
+    );
+    let mut run = Run::new((1, 1).into(), 0., None, None);
+    run.cursor = recipe
+        .steps
+        .iter()
+        .position(|op| matches!(op, Op::Save(Kind::Variable, _)))
+        .unwrap();
+    for (saved, id, code) in [(1, 100, "wf_var_room"), (4, 400, "lamp")] {
+        run.live.insert(saved, id);
+        run.confirmed.insert(id, saved);
+        let f = piece(id, code, 0);
+        run.removed(&f);
+        run.removed(&f);
+    }
+    run.retry();
+    assert!(run.lost_item() && !run.can_skip());
+    run.continue_without_removed(&p, &recipe);
+    assert_eq!(run.skipped, 2);
+    assert!(run.paused.is_none());
+    assert_eq!(run.removals.blocked, BTreeSet::from([1, 2, 5]));
+    assert!(!run.tick(&p, &recipe, &[]).unwrap());
+    assert_eq!(run.skipped, 3);
+    assert!(matches!(recipe.steps[run.cursor], Op::Refresh));
+    run.task = Task::Read(catalog(1, &[("55", "points", 0, 1), ("56", "other", 0, 1)]));
+    run.tick(&p, &recipe, &[]).unwrap();
+    assert_eq!(run.variables, Variables::from([("52".into(), "56".into())]));
+}
+
+#[test]
+fn removal_during_a_snapshot_never_sends_the_staged_write() {
+    let mut c = Client::with(EasyBuild::default());
+    let (p, recipe) = prepare(
+        serde_json::from_value(json!({
+            "furni":[
+                {"id":1,"className":"lamp","location":{"x":0,"y":0}},
+                {"id":2,"className":"wf_act_match_to_sshot","location":{"x":1,"y":0}}
+            ],
+            "wired":{"effects":[{"wiredId":2,"items":[1]}]},
+            "bindings":[{"wiredId":2,"furniId":1,"rotation":2}]
+        }))
+        .unwrap(),
+    );
+    let mut run = Run::new((1, 1).into(), 0., None, None);
+    run.cursor = recipe.steps.len() - 1;
+    run.confirmed = Ids::from([(100, 1), (200, 2)]);
+    run.live = Ids::from([(1, 100), (2, 200)]);
+    let lamp = piece(100, "lamp", 1);
+    c.when(|| Furniture.with_id(lamp.id), Some(lamp.clone()));
+    assert!(!run.tick(&p, &recipe, &[]).unwrap());
+    assert!(matches!(&run.task, Task::Write(w) if matches!(w.ack, Ack::Staging)));
+    c.when(|| Furniture.with_id(lamp.id), None);
+    run.removed(&lamp);
+    run.continue_without_removed(&p, &recipe);
+    assert!(run.tick(&p, &recipe, &[]).unwrap());
+    assert_eq!(run.skipped, 2);
+    assert!(!c.done().iter().any(|s| s.contains("UpdateAction")));
 }

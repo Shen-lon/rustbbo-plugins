@@ -76,6 +76,9 @@ enum Swap {
 pub(crate) struct Kit {
     options: Options,
     home: Option<(Tile, (i32, i32))>,
+    initial_stock: Option<stock::Scan>,
+    pub floor: Option<crate::space::Floor>,
+    pub owned_tiles: Option<BTreeMap<i32, OwnedFurni>>,
     reserved: BTreeSet<i32>,
     borrowed: BTreeMap<String, i32>,
     offers: BTreeMap<String, crate::club::Offer>,
@@ -114,7 +117,19 @@ impl Kit {
         if matches!(self.swap, Some(Swap::Drop(_) | Swap::Free(..))) || self.failed.is_some() {
             return Ok(false);
         }
-        let absent = |f: &Furni| Furniture.with_id(f.id).is_none();
+        // A helper move can be acknowledged before its event is delivered.
+        // Reconcile just the active tools, without another room snapshot.
+        let absent = |f: &Furni| {
+            let live = Furniture.with_id(f.id);
+            if let Some(floor) = &self.floor {
+                if let Some(item) = &live {
+                    floor.changed(item);
+                } else {
+                    floor.removed(f.id);
+                }
+            }
+            live.is_none()
+        };
         let missing = absent(active);
         let gone: Vec<_> = self
             .tiles
@@ -149,6 +164,15 @@ impl Kit {
         )
         .find(|c| *c == active.class.code)
         .ok_or("Unknown missing stack tile size.")?;
+        // A pickup can return under a different inventory ID before its
+        // arrival event. Only look up this size when the cache lacks it.
+        if self.options.source != Source::Club
+            && let Some(tiles) = &self.owned_tiles
+            && !tiles.values().any(|f| f.class.code == code)
+            && let Some(owned) = Inventory.find(code)
+        {
+            self.arrived(&owned);
+        }
         let mut stock = self.stock(StockRequest::Replace(active));
         // Inventory updates may trail the room removal. Give a returned
         // inventory tile time to appear before falling back to BC.
@@ -178,8 +202,15 @@ impl Kit {
         // A state change can be using the original pad. Keep that item
         // undisturbed and, only then, use another verified clear spot.
         let footprints: Vec<_> = orientations(code).map(|(size, _)| size).collect();
-        let (spot, size) = Space::empty_for_sizes(&info, at, &footprints, Some(at), reserved)
-            .ok_or("Clear a level spot for the replacement stack tile and retry.")?;
+        let (spot, size) = Space::empty_on(
+            &self.floor.clone().unwrap_or_default(),
+            &info,
+            at,
+            &footprints,
+            Some(at),
+            reserved,
+        )
+        .ok_or("Clear a level spot for the replacement stack tile and retry.")?;
         let direction = if size == footprints[0] {
             Direction::North
         } else {
@@ -215,7 +246,22 @@ impl Kit {
         }
     }
 
+    pub fn arrived(&mut self, f: &OwnedFurni) {
+        if let Some(tiles) = &mut self.owned_tiles
+            && !f.class.on_wall
+            && placement::stack_size(&f.class.code).is_some()
+        {
+            tiles.insert(f.id, f.clone());
+        }
+    }
+
     pub fn gone(&mut self, f: &OwnedFurni) {
+        if let Some(tiles) = &mut self.owned_tiles {
+            tiles.remove(&f.id);
+        }
+        if let Some(stock) = &mut self.initial_stock {
+            stock.gone(f.id);
+        }
         if let Some(Swap::Drop(drop)) = &mut self.swap {
             drop.gone(f);
         }
@@ -253,7 +299,12 @@ impl Kit {
         reserved: impl Fn(Tile) -> bool,
     ) -> Option<Choice> {
         let max = self.options.spare()?;
-        let mut stock = self.stock(StockRequest::Initial(primary));
+        let deferred = self.initial_stock.is_some();
+        let mut stock = self
+            .initial_stock
+            .take()
+            .map(|scan| scan.stock)
+            .unwrap_or_else(|| self.stock(StockRequest::Initial(primary)));
         // Keep a full-size parking space available even if a narrow part
         // of the room is built first.
         let footprints: Vec<_> = sizes(max)
@@ -261,8 +312,20 @@ impl Kit {
             .flat_map(orientations)
             .map(|(size, _)| size)
             .collect();
-        self.home = Space::empty_for_sizes(info, near, &footprints, preferred, reserved);
+        self.home = Space::empty_on(
+            &self.floor.clone().unwrap_or_default(),
+            info,
+            near,
+            &footprints,
+            preferred,
+            reserved,
+        );
         let (at, (w, h)) = self.home?;
+        // The player confirmed a specific parking spot. If something covered
+        // it during preparation, don't silently drop elsewhere in the room.
+        if deferred && preferred.is_some_and(|chosen| at != chosen) {
+            return None;
+        }
         let mut partial = None;
         for code in sizes(max) {
             if !stock.contains_key(code) {
@@ -296,7 +359,17 @@ impl Kit {
         reserved: impl Fn(Tile) -> bool,
     ) -> Result<(), String> {
         let (at, size) = self.home.ok_or("Choose a spot for the stack tile.")?;
-        if Space::empty(info, at, size, Some(at), reserved) != Some(at) {
+        if Space::empty_on(
+            &self.floor.clone().unwrap_or_default(),
+            info,
+            at,
+            &[size],
+            Some(at),
+            reserved,
+        )
+        .map(|p| p.0)
+            != Some(at)
+        {
             return Err("The spare's parking spot is no longer clear.".into());
         }
         Ok(())
@@ -504,11 +577,19 @@ impl Kit {
             Swap::Use(f) => Ok(Some(f)),
             Swap::LeavePad(mut h, large, small, t) => {
                 let z = Room.floor_height(t.at).ok_or("The floor changed.")?;
-                self.swap = Some(if h.prepare_for(now, t.at, z, t.size)? {
-                    Swap::Park(Box::new(placement::Helper::resume(&small)?), large)
-                } else {
-                    Swap::LeavePad(h, large, small, t)
-                });
+                self.swap = Some(
+                    if h.prepare_on(
+                        now,
+                        t.at,
+                        z,
+                        t.size,
+                        &self.floor.clone().unwrap_or_default(),
+                    )? {
+                        Swap::Park(Box::new(placement::Helper::resume(&small)?), large)
+                    } else {
+                        Swap::LeavePad(h, large, small, t)
+                    },
+                );
                 Ok(None)
             }
             Swap::Park(mut h, f) => {
@@ -529,7 +610,13 @@ impl Kit {
                 let floor = Room
                     .floor_height(t.at)
                     .ok_or("The previous floor changed.")?;
-                if !h.prepare_for(now, t.at, floor, t.size)? {
+                if !h.prepare_on(
+                    now,
+                    t.at,
+                    floor,
+                    t.size,
+                    &self.floor.clone().unwrap_or_default(),
+                )? {
                     self.swap = Some(Swap::Clear(h, t, choice));
                 } else {
                     self.swap = Some(Swap::Start(choice, h.id));
@@ -567,7 +654,17 @@ impl Kit {
                 if matches!(choice.supply, Supply::Club(_)) && self.loans == 0 {
                     return Err("No free BC loan for this stack tile.".into());
                 }
-                if Space::empty(&info, at, choice.size, Some(at), |_| false) != Some(at) {
+                if Space::empty_on(
+                    &self.floor.clone().unwrap_or_default(),
+                    &info,
+                    at,
+                    &[choice.size],
+                    Some(at),
+                    |_| false,
+                )
+                .map(|p| p.0)
+                    != Some(at)
+                {
                     return Err("The stack tile parking spot is blocked.".into());
                 }
                 let mut drop = choice.start()?;

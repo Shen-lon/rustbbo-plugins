@@ -40,6 +40,10 @@ impl Colors {
         Ok(())
     }
 
+    pub fn remove(&mut self, id: i32) {
+        self.0.remove(&id);
+    }
+
     pub fn update(&mut self, id: i32, rgb: Rgb) {
         if let Some(item) = self.0.get_mut(&id) {
             item.actual = Some(rgb);

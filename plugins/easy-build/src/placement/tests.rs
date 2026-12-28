@@ -123,6 +123,39 @@ fn no_state_click_until_confirmed_and_no_repeats_until_state_changes() {
 }
 
 #[test]
+fn shared_room_spare_does_not_authorize_existing_tiles_or_bypass_rights() {
+    let (mut c, _, _, mut tile) = setup();
+    tile.class.code = "tile_stackmagic4x4".into();
+    tile.id = (i32::MAX - 80).into();
+    tile.owner_id = 7;
+    let mut room = Room.info().unwrap();
+    room.rights = RoomRights::Admin;
+    c.when(|| Room.info(), Some(room.clone()));
+    c.when(|| Furniture.with_id(tile.id), Some(tile.clone()));
+    assert!(Helper::select(&tile).is_err());
+    let helper = Helper::new(&tile).unwrap();
+    assert!(helper.current().is_ok());
+    assert!(Helper::resume(&tile).is_ok());
+    let personal = Furni {
+        id: 45.into(),
+        ..tile.clone()
+    };
+    assert!(Helper::new(&personal).is_err());
+    assert!(
+        Helper::select(&Furni {
+            owner_id: 5,
+            ..personal
+        })
+        .is_ok()
+    );
+    room.rights = RoomRights::Visitor;
+    c.when(|| Room.info(), Some(room));
+    assert!(Helper::new(&tile).is_err());
+    assert!(helper.current().is_err());
+    assert!(Helper::resume(&tile).is_err());
+}
+
+#[test]
 fn helper_checks_location_and_height_both_ways() {
     let (mut c, _, _, mut tile) = setup();
     tile.class = FurniClass {
@@ -161,6 +194,96 @@ fn helper_checks_location_and_height_both_ways() {
     assert!(c.did(|| Outgoing::SetCustomStackingHeight.send((932i32, 100i32))));
     c.when(|| Furniture.with_id(id), Some(tile));
     assert!(h.restore(t).unwrap());
+}
+
+#[test]
+fn paste_checks_state_changes_against_the_shared_floor_and_live_anchor() {
+    let (mut c, _, _, mut f) = setup();
+    let spot = Tile::from((4, 3));
+    f.height = 0.;
+    c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+    c.when(|| Furniture.all(), vec![f.clone()]);
+    let room = crate::space::Floor::default();
+    assert_eq!(room.items().len(), 1);
+    let mut rug = f.clone();
+    rug.id = 850.into();
+    rug.tile = Some((3, 3).into());
+    rug.class.width = 2;
+    let attempt = || {
+        let mut change = Some(StateChange::on_floor(
+            &f,
+            1,
+            spot,
+            0.,
+            f.direction,
+            spot,
+            0.,
+        ));
+        StateChange::poll_on(&mut change, Duration::ZERO, None, &room)
+    };
+    // The rug's anchor is outside the work tile. Only the event puts it
+    // in the cached footprint. A fresh copy of the old list would miss it.
+    room.changed(&rug);
+    assert!(attempt().unwrap_err().contains("no longer clear"));
+    assert!(!c.did(|| Furniture.use_it(f.id)));
+    room.removed(rug.id);
+    c.when(|| Furniture.all(), vec![f.clone(), rug.clone()]);
+    rug.tile = Some(spot);
+    c.when(|| Furniture.near(spot, 0), vec![f.clone(), rug]);
+    assert!(attempt().unwrap_err().contains("no longer clear"));
+    assert!(!c.did(|| Furniture.use_it(f.id)));
+    c.when(|| Furniture.near(spot, 0), vec![f.clone()]);
+    assert_eq!(attempt(), Ok(false));
+    assert!(c.did(|| Furniture.use_it(f.id)));
+}
+
+#[test]
+fn state_return_uses_the_same_floor_as_the_drop_to_choose_a_clear_anchor() {
+    let (mut c, _, _, mut f) = setup();
+    let home = Tile::from((4, 3));
+    let spot = Tile::from((1, 1));
+    f.tile = Some(spot);
+    f.height = 0.;
+    let tile = Furni {
+        id: 77.into(),
+        owner_id: 5,
+        tile: Some((9, 9).into()),
+        class: FurniClass {
+            code: "tile_stackmagic1".into(),
+            width: 2,
+            length: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    c.when(|| Furniture.with_id(tile.id), Some(tile.clone()));
+    c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+    c.when(|| Room.height(home), Some(0.));
+    c.when(|| Furniture.all(), vec![tile.clone(), f.clone()]);
+    let room = crate::space::Floor::default();
+    assert_eq!(room.items().len(), 2);
+    let mut rug = f.clone();
+    rug.id = 850.into();
+    rug.tile = Some((3, 3).into());
+    rug.class.length = 2;
+    rug.direction = Direction::East;
+    room.changed(&rug);
+    let mut helper = Helper::new(&tile).unwrap();
+    let mut change = Some(StateChange::on_floor(
+        &f,
+        f.state,
+        home,
+        0.,
+        f.direction,
+        spot,
+        0.,
+    ));
+    assert_eq!(
+        StateChange::poll_on(&mut change, Duration::ZERO, Some(&mut helper), &room),
+        Ok(false)
+    );
+    assert!(c.did(|| Furniture.move_to(tile.id, (4, 2), Direction::East)));
+    assert!(!c.did(|| Furniture.move_to(f.id, home, f.direction)));
 }
 
 #[test]
@@ -612,7 +735,7 @@ fn wrong_club_roof_height_reseats_the_confirmed_id_only_once() {
             roof.height = 0.;
             c.when(|| Furniture.with_id(roof.id), Some(roof.clone()));
             assert_eq!(
-                p.batch_step(now, true, None, None, None),
+                p.batch_step(now, true, None, None, None, &crate::space::Floor::default()),
                 Ok(Some(roof.id.number))
             );
         } else {
@@ -757,7 +880,15 @@ fn state_spot_avoids_rotated_overhang_and_every_parked_trigger() {
         || Room.tiles(),
         vec![(3, 1).into(), (3, 2).into(), (7, 7).into(), (7, 8).into()],
     );
-    StateChange::start(&f, 2, Duration::ZERO, Some(&h), Some(&stage)).unwrap();
+    StateChange::start(
+        &f,
+        2,
+        Duration::ZERO,
+        Some(&h),
+        Some(&stage),
+        &crate::space::Floor::default(),
+    )
+    .unwrap();
     assert!(c.did(|| Furniture.move_to(f.id, (7, 7), Direction::East)));
     assert!(!c.did(|| Furniture.use_it(f.id)));
 }

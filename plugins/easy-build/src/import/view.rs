@@ -144,6 +144,10 @@ impl Import {
     // True means back to the save list. Closing the window alone never aborts
     // a job which the player has already confirmed.
     pub fn view(&mut self, ui: &mut Ui, club: &mut Club, size: &mut String, style: Style) -> bool {
+        if self.rules.draft.is_some() && self.can_change_source() {
+            self.inventory_rules_ui(ui, club);
+            return false;
+        }
         if self.floor_wait.is_some() {
             ui.title("Pasting");
             ui.text(if self.reload_pending() {
@@ -177,7 +181,9 @@ impl Import {
         if self.replacement.is_some() {
             ui.title(match self.stage {
                 Stage::End => "Replacement summary",
-                Stage::Drop | Stage::Run | Stage::Return => "Placing replacements",
+                Stage::PrepareSpare | Stage::Drop | Stage::Run | Stage::Return => {
+                    "Placing replacements"
+                }
                 _ => "Replacement preview",
             });
             if self.replacement_footprint_only(style) && !self.placing() && self.stage != Stage::End
@@ -190,7 +196,7 @@ impl Import {
                 Stage::Whole => "Paste room",
                 Stage::Check if self.using_saved_position() => "Pasting",
                 Stage::Preview | Stage::Check | Stage::Ready => "Paste preview",
-                Stage::Drop | Stage::Run | Stage::Return => "Pasting",
+                Stage::PrepareSpare | Stage::Drop | Stage::Run | Stage::Return => "Pasting",
                 Stage::End => "Paste summary",
                 Stage::Missing => "Paste",
                 Stage::Inventory | Stage::Stock | Stage::Allocate if self.reusing => {
@@ -211,10 +217,26 @@ impl Import {
                 club,
             );
         }
+        if self.can_choose_types() {
+            let mut opening = false;
+            ui.row(|ui| {
+                opening = ui.link("Force inventory by type").clicked();
+                if !self.rules.selected.is_empty() {
+                    ui.text(format!("({})", self.rules.selected.len())).small();
+                }
+            });
+            if opening {
+                self.open_inventory_rules();
+                return false;
+            }
+        }
         if self.replacement.is_none() && !self.in_preview() && !self.placing() {
             ui.text(&self.file).small();
         }
         match self.stage {
+            // Check the allocation before a changed inventory could let a
+            // whole-room paste edit the floorplan without the forced items.
+            Stage::Whole if self.rules.recheck => self.refresh(club),
             Stage::Whole => self.whole_ui(ui),
             Stage::Check if self.using_saved_position() => {
                 ui.text("Checking the room...");
@@ -245,7 +267,7 @@ impl Import {
             }
             Stage::Missing => self.missing_ui(ui, club),
             Stage::Preview | Stage::Check | Stage::Ready => self.preview_ui(ui, club, style),
-            Stage::Drop => self.drop_ui(ui),
+            Stage::PrepareSpare | Stage::Drop => self.drop_ui(ui),
             Stage::Run => self.progress_ui(ui),
             Stage::Return => {
                 ui.text("Finishing…");
@@ -356,7 +378,10 @@ impl Import {
         } else if !self.club_status.is_empty() {
             ui.text(&self.club_status).small();
         }
-        if self.cart.capacity_shortage > 0 {
+        if self.cart.forced_missing {
+            ui.text("Not enough inventory for the selected types.")
+                .bold();
+        } else if self.cart.capacity_shortage > 0 {
             ui.text(format!(
                 "Builders' Club needs {} more free slots.",
                 self.cart.capacity_shortage
@@ -404,7 +429,7 @@ impl Import {
             }
         }
         ui.row(|ui| {
-            if shortage && self.replacement.is_none() {
+            if shortage && self.replacement.is_none() && !self.cart.forced_missing {
                 ui.enabled(available > 0, |ui| {
                     if ui.button("Paste the preset anyway").clicked() && available > 0 {
                         self.stage = Stage::Partial;
@@ -449,21 +474,29 @@ impl Import {
         {
             summary.push_str(match spare {
                 crate::supply::Supply::Club(_) => " · includes stack tile from BC",
-                crate::supply::Supply::Owned(_) => " · includes stack tile from inventory",
+                crate::supply::Supply::Owned(_) | crate::supply::Supply::ByKind(_) => {
+                    " · includes stack tile from inventory"
+                }
             });
         }
         ui.text(summary).small();
-        if self.options.source == Source::PreferClub && owned > 0 {
+        if self.options.source == Source::PreferClub && owned > 0 && self.rules.selected.is_empty()
+        {
             ui.text("Inventory fallback for items without a verified BC offer or free slot.")
                 .small();
         }
         if self.cart.club_count > 0 && club.remaining().is_none() {
             ui.text("BC allowance unconfirmed.").small();
         }
-        if self.preset.outside_count() > 0 {
+        if self.skipped_foreign_links {
+            ui.text("Skipped links to furniture in other rooms.")
+                .small();
+        }
+        let outside = self.preset.outside_count();
+        if outside > 0 {
             ui.text(format!(
                 "Keeping {} in this room.",
-                crate::count(self.preset.outside_count(), "outside link")
+                crate::count(outside, "outside link")
             ))
             .small();
         }
@@ -633,7 +666,7 @@ impl Import {
         };
         ui.title("Paste paused");
         ui.text(title).bold();
-        if !self.run.as_ref().is_some_and(|run| run.lost_item) {
+        if !self.run.as_ref().is_some_and(|run| run.lost_item()) {
             ui.text("Fix the problem in the room, then choose Retry. Closing this window keeps the paste paused.").small();
         }
         self.progress_ui(ui);
@@ -656,23 +689,35 @@ impl Import {
         } else {
             progress.show(ui, label);
         }
-        if let Some(reason) = &run.paused {
+        let removed = run.lost_item();
+        if !removed && let Some(reason) = &run.paused {
             let context = run.status(&self.recipe, &self.preset);
             if !reason.starts_with(&context) {
                 ui.text(context).small();
             }
         }
-        if !run.stopping || run.paused.is_some() {
-            let can_skip = run.can_skip();
-            if self.recipe.trigger_count > 0 && (can_skip || run.always_skip || run.skipped > 0) {
-                ui.text("Skipping a step leaves triggers parked for review.")
-                    .small();
+        let can_skip = run.can_skip();
+        if removed {
+            if let Some(reason) = &run.paused {
+                ui.text(reason);
             }
+            ui.text(
+                "Continue skips missing furniture and any remaining WIRED settings that need it.",
+            );
+        }
+        if !run.stopping
+            && self.recipe.trigger_count > 0
+            && (removed || can_skip || run.always_skip || run.skipped > 0)
+        {
+            ui.text("After a skip, triggers still move and may activate incomplete WIREDs.")
+                .small();
+        }
+        if !removed && (!run.stopping || run.paused.is_some()) {
             match errors::controls(
                 ui,
                 run.paused.as_deref(),
                 (!review).then_some(&mut run.always_skip),
-                !run.lost_item,
+                true,
                 can_skip,
             ) {
                 errors::Action::Retry => run.retry(),
@@ -682,16 +727,23 @@ impl Import {
                 errors::Action::Wait => {}
             }
         }
-        if ui
-            .button(if run.stopping {
-                "Stop immediately"
-            } else {
-                "Stop pasting"
-            })
-            .clicked()
-        {
+        let mut stop = false;
+        ui.row(|ui| {
+            if removed && ui.button("Continue").clicked() {
+                run.continue_without_removed(&self.preset, &self.recipe);
+            }
+            stop = ui
+                .button(if run.stopping {
+                    "Stop immediately"
+                } else {
+                    "Stop pasting"
+                })
+                .clicked();
+        });
+        if stop {
             if self.kit.busy() && !self.kit.releasing_idle() {
                 run.stopping = true;
+                run.paused = None;
             } else if run.cancel() {
                 self.finish(true);
             }

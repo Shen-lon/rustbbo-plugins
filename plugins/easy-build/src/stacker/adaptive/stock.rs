@@ -9,6 +9,45 @@ pub(super) enum StockRequest<'a> {
     Replace(&'a Furni),
 }
 
+// Reading the inventory from Rustbbo can take almost an entire callback.
+// During paste, hold it only until the next tick, then keep one tile per size.
+#[derive(Default)]
+pub(super) struct Scan {
+    pub(super) stock: BTreeMap<String, Supply>,
+    owned: Vec<OwnedFurni>,
+    primary: Option<OwnedFurni>,
+    returned: Option<i32>,
+}
+
+impl Scan {
+    pub(super) fn gone(&mut self, id: i32) {
+        self.owned.retain(|f| f.id != id);
+        if self.primary.as_ref().is_some_and(|f| f.id == id) {
+            self.primary = None;
+        }
+        self.stock
+            .retain(|_, item| !matches!(item, Supply::Owned(tile) if tile.id == id));
+    }
+
+    fn filter_owned(&mut self, kit: &Kit) {
+        // Consider the cart's spare last so it never overrides a preferred BC offer.
+        for f in std::mem::take(&mut self.owned)
+            .into_iter()
+            .chain(self.primary.take())
+        {
+            if f.class.on_wall
+                || placement::stack_size(&f.class.code).is_none()
+                || (kit.reserved.contains(&f.id) && self.returned != Some(f.id))
+            {
+                continue;
+            }
+            if kit.options.source != Source::PreferClub || !self.stock.contains_key(&f.class.code) {
+                self.stock.insert(f.class.code.clone(), Supply::Owned(f));
+            }
+        }
+    }
+}
+
 impl Kit {
     pub fn new(options: Options, club: &Club, layout: &[Supply]) -> Self {
         let mut kit = Self {
@@ -24,6 +63,7 @@ impl Kit {
                 Supply::Owned(f) => {
                     kit.reserved.insert(f.id);
                 }
+                Supply::ByKind(_) => {}
                 Supply::Club(_) => loans += 1,
             }
         }
@@ -62,6 +102,30 @@ impl Kit {
     // Choose a source for each size before comparing the fitting sizes.
     // The cart's initial allocation is only a candidate, never an override.
     pub(super) fn stock(&self, request: StockRequest<'_>) -> BTreeMap<String, Supply> {
+        let mut scan = self.read_sources(request);
+        scan.filter_owned(self);
+        scan.stock
+    }
+
+    pub fn discard_initial_stock(&mut self) {
+        self.initial_stock = None;
+    }
+
+    /// Return true while preparation still needs a tick before checking the room.
+    pub fn read_initial_stock(&mut self, primary: Option<&Supply>) -> bool {
+        if let Some(mut scan) = self.initial_stock.take() {
+            let pending = !scan.owned.is_empty() || scan.primary.is_some();
+            if pending {
+                scan.filter_owned(self);
+            }
+            self.initial_stock = Some(scan);
+            return pending;
+        }
+        self.initial_stock = Some(self.read_sources(StockRequest::Initial(primary)));
+        true
+    }
+
+    fn read_sources(&self, request: StockRequest<'_>) -> Scan {
         let (primary, active, replacing) = match request {
             StockRequest::Initial(item) => (item, None, None),
             StockRequest::Switch(id) => (None, Some(id), None),
@@ -105,33 +169,46 @@ impl Kit {
                     }),
                 })
         {
-            return stock;
+            return Scan {
+                stock,
+                ..Scan::default()
+            };
         }
-        if Inventory.is_loaded(Belongings::Furni) {
-            for f in Inventory.furni() {
-                if f.class.on_wall
-                    || (self.reserved.contains(&f.id) && returned != Some(&f.id))
-                    || placement::stack_size(&f.class.code).is_none()
+        Scan {
+            stock,
+            owned: if let Some(tiles) = &self.owned_tiles {
+                tiles.values().cloned().collect()
+            } else if !Inventory.is_loaded(Belongings::Furni) {
+                Vec::new()
+            } else if self.floor.is_some() || supply::large_inventory(&Inventory.kinds()) {
+                // A reload during paste invalidated the tool cache. Do not
+                // copy the entire inventory in the middle of a placement.
+                supply::SIZES
+                    .into_iter()
+                    .filter_map(|(_, code)| supply::find_owned(code))
+                    .collect()
+            } else {
+                Inventory.furni()
+            },
+            primary: match primary {
+                Some(Supply::Owned(f))
+                    if self
+                        .owned_tiles
+                        .as_ref()
+                        .is_none_or(|tiles| tiles.contains_key(&f.id)) =>
                 {
-                    continue;
+                    Some(f.clone())
                 }
-                if source != Source::PreferClub || !stock.contains_key(&f.class.code) {
-                    stock.insert(f.class.code.clone(), Supply::Owned(f));
-                }
-            }
+                _ => None,
+            },
+            returned: returned.copied(),
         }
-        if let Some(Supply::Owned(f)) = primary
-            && !self.reserved.contains(&f.id)
-            && (source != Source::PreferClub || !stock.contains_key(&f.class.code))
-        {
-            stock.insert(f.class.code.clone(), Supply::Owned(f.clone()));
-        }
-        stock
     }
 
     pub(super) fn account(&mut self, choice: &Choice) {
         match &choice.supply {
             Supply::Club(_) => self.loans = self.loans.saturating_sub(1),
+            Supply::ByKind(_) => unreachable!("tool reservations always have IDs"),
             Supply::Owned(f) => {
                 if self.options.source == Source::PreferClub {
                     let reason = if self.loans == 0 {

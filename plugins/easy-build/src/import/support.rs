@@ -45,7 +45,7 @@ impl Import {
                         // Without a map, check every occupied square, including
                         // overhangs and originals hidden only in the preview.
                         || self.terrain.blocked(tile).unwrap_or_else(|| {
-                            occupied.get_or_insert_with(|| crate::space::occupied_tiles(info)).contains(&tile)
+                            occupied.get_or_insert_with(|| self.floor.occupied(info)).contains(&tile)
                         })
                         || !Room
                             .height(tile)

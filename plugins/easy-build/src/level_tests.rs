@@ -3,6 +3,13 @@ use super::*;
 const LEVEL: f32 = 2.0;
 
 fn park_pair(second_z: f32) -> (Client<EasyBuild>, [Furni; 2]) {
+    park_pair_with_spare(second_z, None)
+}
+
+fn park_pair_with_spare(
+    second_z: f32,
+    spare: Option<OwnedFurni>,
+) -> (Client<EasyBuild>, [Furni; 2]) {
     let mut c = room(
         json!({
             "furni":[
@@ -13,6 +20,7 @@ fn park_pair(second_z: f32) -> (Client<EasyBuild>, [Furni; 2]) {
         }),
         &[CLICK, TIMER],
     );
+    c.when(|| Inventory.find(crate::staging::CONDITION), spare);
     let home = Tile::from((7, 2));
     let mut helper = Furni {
         id: 501.into(),
@@ -103,6 +111,77 @@ fn park_pair(second_z: f32) -> (Client<EasyBuild>, [Furni; 2]) {
     c.when(|| Furniture.with_id(hid), Some(helper));
     c.wait(TICK);
     (c, pair)
+}
+
+#[test]
+fn temporary_condition_precedes_the_first_save_and_returns_after_both_triggers() {
+    use crate::staging::CONDITION;
+    let item = owned(-14, CONDITION);
+    let (mut c, mut pair) = park_pair_with_spare(LEVEL, Some(item.clone()));
+    assert!(c.did(|| Inventory.place_at(item.id, PARK)));
+    let condition = Furni {
+        id: 5014.into(),
+        class: item.class.clone(),
+        owner_id: 42,
+        tile: Some(PARK.into()),
+        height: LEVEL + 0.65,
+        ..Default::default()
+    };
+    stack(
+        &mut c,
+        &[pair[0].clone(), pair[1].clone(), condition.clone()],
+    );
+    c.when(|| Furniture.with_id(condition.id), Some(condition.clone()));
+    c.happens(FurniAdded {
+        furni: condition.clone(),
+    });
+    c.wait(TICK);
+    assert!(!c.done().iter().any(|s| s.contains("UpdateTrigger")));
+    c.when(|| Inventory.find(CONDITION), None);
+    c.happens(FurniGone { furni: item });
+    c.wait(TICK);
+    assert!(c.did(|| Outgoing::UpdateTrigger.send(((8301, 0, "", vec![7202]), (0, 0, 0, 0)))));
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("Inventory.place_at("))
+            .count(),
+        3
+    );
+    success(&mut c);
+    for (i, dest) in [ORIGIN, SECOND].into_iter().enumerate() {
+        assert!(!c.did(|| condition.pick_up()));
+        let f = &mut pair[i];
+        assert!(c.did(|| Furniture.move_to(f.id, dest, Direction::North)));
+        let from = f.tile.replace(dest.into());
+        f.height = 0.;
+        c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+        c.happens(FurniMoved {
+            furni: f.clone(),
+            from,
+        });
+        let mut left = pair[i + 1..].to_vec();
+        left.push(condition.clone());
+        stack(&mut c, &left);
+        c.wait(TICK);
+    }
+    assert!(c.did(|| condition.pick_up()));
+    assert!(!c.open(EasyBuild::PANEL).shows("Paste complete"));
+    c.when(|| Furniture.with_id(condition.id), None);
+    c.happens(FurniRemoved { furni: condition });
+    c.wait(TICK);
+    let summary = c.open(EasyBuild::PANEL).story();
+    assert!(
+        summary.contains("Paste complete") && summary.contains("2 placed, 1 WIRED saved"),
+        "{summary}"
+    );
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("Furniture.pick_up("))
+            .count(),
+        1
+    );
 }
 
 #[test]

@@ -137,7 +137,7 @@ fn no_available_pieces_cannot_start_an_empty_paste_or_drop_a_helper() {
 }
 
 #[test]
-fn broken_trigger_is_placed_but_never_configured_or_released() {
+fn partial_paste_releases_placed_trigger_without_writing_broken_links() {
     let trigger = "wf_trg_click_furni";
     let mut c = room(
         json!({"furni":[
@@ -154,7 +154,7 @@ fn broken_trigger_is_placed_but_never_configured_or_released() {
     let story = c.open(EasyBuild::PANEL).story();
     assert!(
         story.contains("1 missing item and 1 WIRED setup")
-            && story.contains("Triggers stay parked"),
+            && story.contains("Placed triggers still move"),
         "{story}"
     );
     assert!(
@@ -167,17 +167,27 @@ fn broken_trigger_is_placed_but_never_configured_or_released() {
     c.wait(SECOND);
     assert!(c.did(|| Inventory.place_at(-1, park)));
     placed(&mut c, owned(-1, trigger), 3890, park);
+    let id = FurniId::from(3890);
+    let mut f = Furniture.with_id(id).unwrap();
+    c.when(|| Furniture.near(park, 0), vec![f.clone()]);
     c.wait(Duration::from_secs(2));
+    assert!(
+        c.did(|| Furniture.move_to(id, (3, 4), Direction::North)),
+        "{}",
+        c.open(EasyBuild::PANEL).story()
+    );
+    let from = f.tile;
+    f.tile = Some((3, 4).into());
+    c.when(|| Furniture.near(park, 0), Vec::new());
+    c.when(|| Furniture.with_id(id), Some(f.clone()));
+    c.happens(FurniMoved { furni: f, from });
+    c.wait(SECOND);
     let story = c.open(EasyBuild::PANEL).story();
     assert!(
-        story.contains("1 parked") && story.contains("2 skipped"),
+        !story.contains("parked") && story.contains("2 skipped"),
         "{story}"
     );
-    assert!(
-        !c.done()
-            .iter()
-            .any(|v| v.contains("UpdateTrigger") || v.contains("Furniture.move_to"))
-    );
+    assert!(!c.done().iter().any(|v| v.contains("UpdateTrigger")));
 }
 
 #[test]

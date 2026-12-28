@@ -113,10 +113,31 @@ impl Options {
 #[derive(Clone)]
 pub enum Supply {
     Owned(OwnedFurni),
+    // Only for layout items. Automatic tools always need a concrete ID.
+    ByKind(FurniClass),
     Club(Offer),
 }
 
+// This selects how the inventory is read. It never limits the paste.
+pub(crate) fn large_inventory(kinds: &[OwnedKind]) -> bool {
+    kinds.iter().map(|k| u64::from(k.count)).sum::<u64>() > 4096
+}
+
+pub(crate) fn find_owned(code: &str) -> Option<OwnedFurni> {
+    Inventory
+        .find(code)
+        .filter(|f| !f.class.on_wall && f.class.code == code)
+}
+
 impl Supply {
+    fn owned_class(&self) -> Option<&FurniClass> {
+        match self {
+            Self::Owned(f) => Some(&f.class),
+            Self::ByKind(class) => Some(class),
+            Self::Club(_) => None,
+        }
+    }
+
     pub fn start(
         &self,
         item: &Place,
@@ -125,6 +146,11 @@ impl Supply {
         helper: Option<&Furni>,
     ) -> Result<Placement, String> {
         match self {
+            Self::ByKind(class) => {
+                let owned = find_owned(&class.code)
+                    .ok_or_else(|| format!("Missing {}. Refresh inventory.", class.code))?;
+                Placement::new(item, &owned, origin, base, helper)
+            }
             Self::Owned(owned) => Placement::new(item, owned, origin, base, helper),
             Self::Club(offer) => Placement::builder(item, offer, origin, base, helper),
         }
@@ -133,7 +159,9 @@ impl Supply {
 
 #[derive(Default)]
 pub struct Stock {
+    grouped: Option<BTreeMap<String, OwnedKind>>,
     owned: BTreeMap<String, Vec<OwnedFurni>>,
+    pub forced: BTreeSet<String>,
     pub needed: BTreeMap<String, usize>,
 }
 
@@ -151,17 +179,67 @@ impl Stock {
     pub fn add(&mut self, items: Vec<OwnedFurni>) {
         let mut seen = BTreeSet::new();
         for f in items {
-            if !f.class.on_wall && self.needed.contains_key(&f.class.code) && seen.insert(f.id) {
+            if !f.class.on_wall
+                && (self.needed.contains_key(&f.class.code)
+                    || placement::stack_size(&f.class.code).is_some())
+                && seen.insert(f.id)
+            {
                 self.owned.entry(f.class.code.clone()).or_default().push(f)
             }
         }
     }
+    pub fn arrived(&mut self, f: &OwnedFurni) {
+        if self.needed.is_empty()
+            || f.class.on_wall
+            || (!self.needed.contains_key(&f.class.code)
+                && placement::stack_size(&f.class.code).is_none())
+        {
+            return;
+        }
+        let items = self.owned.entry(f.class.code.clone()).or_default();
+        if !items.iter().any(|v| v.id == f.id) {
+            items.push(f.clone());
+        }
+    }
+
+    pub fn gone(&mut self, f: &OwnedFurni) {
+        if let Some(items) = self.owned.get_mut(&f.class.code) {
+            items.retain(|v| v.id != f.id);
+        }
+    }
+
+    // Only the unallocated stack tiles are useful after planning the layout.
+    pub fn tools(&self, cart: &Cart) -> BTreeMap<i32, OwnedFurni> {
+        let mut tiles: BTreeMap<_, _> = SIZES
+            .iter()
+            .filter_map(|(_, code)| self.owned.get(*code))
+            .flatten()
+            .map(|f| (f.id, f.clone()))
+            .collect();
+        // Layout quantities have already been deducted. Keep a concrete
+        // spare only when there is an extra copy after those reservations.
+        if self.grouped.is_some() {
+            for (_, code) in SIZES {
+                if self.quantity(code) > 0
+                    && let Some(f) = find_owned(code)
+                {
+                    tiles.insert(f.id, f);
+                }
+            }
+        }
+        if let Some(Supply::Owned(f)) = &cart.spare {
+            tiles.insert(f.id, f.clone());
+        }
+        tiles
+    }
+
     pub fn wanted(&self, source: Source) -> BTreeSet<String> {
         self.needed
             .iter()
+            .filter(|(code, _)| !self.forced.contains(*code))
             .filter(|(code, n)| match source {
                 Source::Owned => false,
-                Source::PreferOwned => self.owned.get(*code).map_or(0, Vec::len) < **n,
+                Source::PreferOwned => self.quantity(code) < **n,
                 Source::PreferClub | Source::Club => true,
             })
             .map(|(code, _)| code.clone())
@@ -169,6 +247,12 @@ impl Stock {
     }
     pub fn wanted_with_tools(&self, options: Options) -> BTreeSet<String> {
         let mut wanted = self.wanted(options.source);
+        if let Some(code) = options.spare()
+            && self.forced.contains(code)
+            && matches!(options.source, Source::Club | Source::PreferClub)
+        {
+            wanted.insert(code.to_owned());
+        }
         // Optional tools share an existing BC scan. They never count as missing
         // furniture, require extra loans, or start a scan in inventory-only mode.
         if !wanted.is_empty()
@@ -179,11 +263,38 @@ impl Stock {
         wanted
     }
 
+    pub fn forced_shortages(&self, options: Options) -> Vec<String> {
+        // Enforce the full layout quantity before considering loans or a partial paste.
+        // A temporary spare is separate, even when its class is also in the preset.
+        let mut missing = Vec::new();
+        for code in &self.forced {
+            let count = self
+                .needed
+                .get(code)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(usize::from(options.spare() == Some(code.as_str())));
+            let have = self.quantity(code);
+            if have < count {
+                missing.push(format!("{code} · {have} / {count}"));
+            }
+        }
+        missing
+    }
+
     // A shortage leaves the stock intact so the user can preview a subset
     // without another inventory lookup or BC catalog scan.
     pub fn allocate(&mut self, p: &Preset, options: Options, club: &Club) -> Result<Cart, String> {
         // Reserve scarce Club capacity for items with no inventory fallback.
         let mut cart = Cart::default();
+        if matches!(options.source, Source::Club | Source::PreferClub) {
+            cart.forced.clone_from(&self.forced);
+            cart.missing = self.forced_shortages(options);
+        }
+        if !cart.missing.is_empty() {
+            cart.forced_missing = true;
+            return Ok(cart);
+        }
         let mut offers = BTreeMap::new();
         let mut optional = Vec::new();
         let mut capacity = if options.source == Source::Owned {
@@ -201,10 +312,15 @@ impl Stock {
             .filter(|(code, _)| Some(code.as_str()) != spare);
         let helper = spare.and_then(|code| self.needed.get_key_value(code));
         for (code, &number) in regular.chain(helper) {
-            let held = if options.source == Source::Club {
-                0
+            let pinned = if cart.forced.contains(code) {
+                number - usize::from(spare == Some(code.as_str()))
             } else {
-                self.owned.get(code).map_or(0, Vec::len)
+                0
+            };
+            let held = if options.source == Source::Club {
+                pinned
+            } else {
+                self.quantity(code)
             };
             let short = number.saturating_sub(held);
             let available = options.source != Source::Owned && club.offer(code).is_some();
@@ -234,7 +350,7 @@ impl Stock {
             if available {
                 offers.insert(code.clone(), bc);
                 if options.source == Source::PreferClub {
-                    optional.push((code, number - short))
+                    optional.push((code, number - short - pinned))
                 }
             }
         }
@@ -256,8 +372,9 @@ impl Stock {
             capacity -= extra;
             *offers.get_mut(code).unwrap() += extra;
         }
-        let mut pick = |code: &str| -> Result<Supply, String> {
-            if let Some(n) = offers.get_mut(code)
+        let mut pick = |code: &str, tool: bool| -> Result<Supply, String> {
+            if (tool || !cart.forced.contains(code))
+                && let Some(n) = offers.get_mut(code)
                 && *n > 0
             {
                 *n -= 1;
@@ -269,6 +386,20 @@ impl Stock {
                 ));
             }
             cart.own_count += 1;
+            if let Some(kinds) = &mut self.grouped {
+                let kind = kinds
+                    .get_mut(code)
+                    .filter(|k| k.count > 0)
+                    .ok_or_else(|| format!("Missing {code}. Refresh inventory."))?;
+                kind.count -= 1;
+                return if tool {
+                    find_owned(code)
+                        .map(Supply::Owned)
+                        .ok_or_else(|| format!("Missing {code}. Refresh inventory."))
+                } else {
+                    Ok(Supply::ByKind(kind.class.clone()))
+                };
+            }
             self.owned
                 .get_mut(code)
                 .and_then(|v| v.pop())
@@ -277,25 +408,23 @@ impl Stock {
         };
         let mut class_sizes = BTreeMap::new();
         for item in &p.furni {
-            let src = pick(&item.class_name)?;
-            let (width, length) = match &src {
-                Supply::Owned(f) => (f.class.width.max(1), f.class.length.max(1)),
-                Supply::Club(_) => {
-                    *class_sizes
-                        .entry(item.class_name.clone())
-                        .or_insert_with(|| {
-                            Furniture
-                                .class_named(&item.class_name)
-                                .map(|c| (c.width.max(1), c.length.max(1)))
-                                .unwrap_or((1, 1))
-                        })
-                }
+            let src = pick(&item.class_name, false)?;
+            let (width, length) = match src.owned_class() {
+                Some(class) => (class.width.max(1), class.length.max(1)),
+                None => *class_sizes
+                    .entry(item.class_name.clone())
+                    .or_insert_with(|| {
+                        Furniture
+                            .class_named(&item.class_name)
+                            .map(|c| (c.width.max(1), c.length.max(1)))
+                            .unwrap_or((1, 1))
+                    }),
             };
             cart.sizes.push((i32::from(width), i32::from(length)));
             cart.items.push(src);
         }
         if let Some(code) = options.spare() {
-            cart.spare = Some(pick(code)?);
+            cart.spare = Some(pick(code, true)?);
         }
         cart.footprint(p);
         Ok(cart)
@@ -304,6 +433,8 @@ impl Stock {
 
 #[derive(Default)]
 pub struct Cart {
+    pub forced: BTreeSet<String>,
+    pub forced_missing: bool,
     pub items: Vec<Supply>,
     /// Unrotated dimensions in preset order for temporary snapshot positions.
     pub sizes: Vec<(i32, i32)>,
@@ -354,8 +485,9 @@ impl Cart {
             return;
         }
         for item in &mut self.items {
-            if let Supply::Owned(f) = item
-                && let Some(offer) = club.offer(&f.class.code)
+            if let Some(class) = item.owned_class()
+                && !self.forced.contains(&class.code)
+                && let Some(offer) = club.offer(&class.code)
             {
                 *item = Supply::Club(offer.clone());
                 self.club_count += 1;

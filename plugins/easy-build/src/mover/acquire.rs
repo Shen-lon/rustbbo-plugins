@@ -61,7 +61,7 @@ impl Mover {
             .find(|f| {
                 !self.selected.contains_key(&f.id)
                     && !targets.iter().any(|&t| placement::occupies(f, t))
-                    && placement::Helper::new(f).is_ok()
+                    && placement::Helper::select(f).is_ok()
             })
             .ok_or_else(|| {
                 "No usable tile of that size found. Check the size, location and owner.".into()
@@ -255,11 +255,11 @@ impl Mover {
                 return Ok(());
             }
             Pending::Inventory(start) => {
-                let Some(items) = self.options.source.inventory(start, now)? else {
+                let mut stock = Stock::count(&layout, self.options);
+                let Some(items) = stock.inventory(self.options.source, start, now)? else {
                     self.pending = Some(Pending::Inventory(start));
                     return Ok(());
                 };
-                let mut stock = Stock::count(&layout, self.options);
                 stock.add(items);
                 if stock.begin_catalog(self.options, club, true) {
                     self.pending = Some(Pending::Catalog(stock));
@@ -292,18 +292,22 @@ impl Mover {
                 return Ok(());
             }
         };
-        let spare = stock.allocate(&layout, self.options, club)?.spare;
+        let cart = stock.allocate(&layout, self.options, club)?;
         let info = Room.info().ok_or("Room changed.")?;
         let targets = self.targets();
         let mut kit = stacker::Kit::new(self.options, club, &[]);
+        kit.owned_tiles = Some(stock.tools(&cart));
         let (choice, mut drop) = kit.prepare_drop(
             &info,
             self.plan.moves[self.resume_at].tile,
             self.landing(self.resume_at),
             None,
-            spare.as_ref(),
+            cart.spare.as_ref(),
             |t| targets.contains(&t),
         )?;
+        // Move has no inventory-arrival subscription. After this first
+        // reservation, look up returned tools live when switching sizes.
+        kit.owned_tiles = None;
         self.kit = kit;
         if matches!(choice.supply, supply::Supply::Club(_)) {
             club.start_loans(0);

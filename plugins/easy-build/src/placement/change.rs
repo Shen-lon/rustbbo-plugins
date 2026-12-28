@@ -1,7 +1,10 @@
 //! Only operate a confirmed item on clear, level floor. Keep the helper at
 //! the destination until the same room ID is back at its original pose.
 use super::*;
-use crate::{space::Space, staging::Staging};
+use crate::{
+    space::{Floor, Space},
+    staging::Staging,
+};
 
 #[derive(Debug)]
 enum Phase {
@@ -36,14 +39,16 @@ impl StateChange {
         now: Duration,
         helper: Option<&Helper>,
         staging: Option<&Staging>,
+        room: &Floor,
     ) -> Result<Self, String> {
         let home = f.tile.ok_or("The item is no longer on the floor.")?;
         let info = Room.info().ok_or("Room changed.")?;
         let size = dimensions(&f.class, f.direction);
-        let spot = Space::empty(
+        let spot = Space::empty_on(
+            room,
             &info,
             home,
-            size,
+            &[size],
             helper.filter(|h| h.away).map(|h| h.home),
             |t| {
                 occupies(f, t)
@@ -51,6 +56,7 @@ impl StateChange {
                     || helper.is_some_and(|h| h.excluded == Some(t))
             },
         )
+        .map(|(tile, _)| tile)
         .ok_or_else(|| {
             format!(
                 "Clear a level {} × {} spot to change the state of {} and retry.",
@@ -91,6 +97,10 @@ impl StateChange {
             failure: None,
             stopping: false,
         }
+    }
+
+    pub fn targets(&self, id: FurniId) -> bool {
+        self.id == id
     }
 
     pub fn stop(&mut self) {
@@ -152,10 +162,19 @@ impl StateChange {
         now: Duration,
         helper: Option<&mut Helper>,
     ) -> Result<bool, String> {
+        Self::poll_on(active, now, helper, &Floor::default())
+    }
+
+    pub fn poll_on(
+        active: &mut Option<Self>,
+        now: Duration,
+        helper: Option<&mut Helper>,
+        room: &Floor,
+    ) -> Result<bool, String> {
         let Some(change) = active else {
             return Ok(true);
         };
-        if !change.advance(now, helper)? {
+        if !change.advance(now, helper, room)? {
             return Ok(false);
         }
         let done = active.take().unwrap();
@@ -167,7 +186,12 @@ impl StateChange {
         Ok(true)
     }
 
-    fn advance(&mut self, now: Duration, helper: Option<&mut Helper>) -> Result<bool, String> {
+    fn advance(
+        &mut self,
+        now: Duration,
+        helper: Option<&mut Helper>,
+        room: &Floor,
+    ) -> Result<bool, String> {
         let f = self.current()?;
         if let Phase::Out(limit) = self.phase {
             if f.tile != Some(self.spot) {
@@ -211,9 +235,10 @@ impl StateChange {
                 let size = dimensions(&f.class, self.direction);
                 if f.direction != self.direction
                     || !at_height(f.height, self.floor)
-                    || Furniture
-                        .all()
-                        .iter()
+                    // Events maintain overhanging footprints. Also check the
+                    // live anchor in case the next arrival event is pending.
+                    || Furniture.near(self.spot, 0).iter().any(|other| other.id != self.id)
+                    || room.items().iter()
                         .any(|other| other.id != self.id && overlaps(other, self.spot, size))
                 {
                     self.failure = Some(
@@ -254,9 +279,9 @@ impl StateChange {
         let top = Room.height(self.home);
         if let Some(h) = helper
             && (h.pending.is_some()
-                || top.is_none_or(|z| needs_helper(self.home, self.height, z, size)))
+                || top.is_none_or(|z| needs_helper_on(self.home, self.height, z, size, room)))
         {
-            if !h.prepare_for(now, self.home, self.height, size)? {
+            if !h.prepare_on(now, self.home, self.height, size, room)? {
                 return Ok(false);
             }
         } else if !top.is_some_and(|z| at_height(z, self.height)) {

@@ -1,6 +1,6 @@
 [package]
 name = "easy-build"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 authors = ["-Shenlon"]
 publish = false

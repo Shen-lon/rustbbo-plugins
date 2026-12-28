@@ -245,13 +245,18 @@ impl Placement {
             })
     }
 
-    fn work_spot(&self, staging: Option<&crate::staging::Staging>) -> Result<(Tile, f32), String> {
+    fn work_spot(
+        &self,
+        staging: Option<&crate::staging::Staging>,
+        floor: &crate::space::Floor,
+    ) -> Result<(Tile, f32), String> {
         let room = Room.info().ok_or("Room changed.")?;
         let (w, h) = self.size;
-        let spot = crate::space::Space::empty(
+        let spot = crate::space::Space::empty_on(
+            floor,
             &room,
             self.tile,
-            self.size,
+            &[self.size],
             self.helper.as_ref().map(|h| h.home),
             |t| {
                 (t.x >= self.tile.x
@@ -263,6 +268,7 @@ impl Placement {
                     || self.avoid.contains(&t)
             },
         )
+        .map(|pair| pair.0)
         .ok_or_else(|| {
             format!(
                 "Clear a level {w} × {h} spot to change the state of {} and retry.",
@@ -411,7 +417,14 @@ impl Placement {
     }
 
     pub fn step(&mut self, now: Duration) -> Result<Option<i32>, String> {
-        self.batch_step(now, false, None, None, None)
+        self.batch_step(
+            now,
+            false,
+            None,
+            None,
+            None,
+            &crate::space::Floor::default(),
+        )
     }
 
     // Transfer the original home, height and verified position together. A
@@ -444,9 +457,10 @@ impl Placement {
         staging: Option<&crate::staging::Staging>,
         terrain: Option<&crate::terrain::Terrain>,
         prior: Option<&BTreeSet<i32>>,
+        floor: &crate::space::Floor,
     ) -> Result<Option<i32>, String> {
         self.recheck_room(now, prior);
-        let progress = self.advance(now, keep_tile, staging, terrain);
+        let progress = self.advance(now, keep_tile, staging, terrain, floor);
         if progress.is_err() && self.change.is_none() {
             self.cancel()
         }
@@ -459,10 +473,11 @@ impl Placement {
         keep_tile: bool,
         staging: Option<&crate::staging::Staging>,
         terrain: Option<&crate::terrain::Terrain>,
+        floor: &crate::space::Floor,
     ) -> Result<Option<i32>, String> {
         if !self.sent {
             if floor_first(&self.class) {
-                floor_first::check_bare_floor(&self.class, self.tile, self.size, self.z)?;
+                floor_first::check_bare_floor(&self.class, self.tile, self.size, self.z, floor)?;
             }
             if !self.using_helper {
                 let top = Room
@@ -472,7 +487,7 @@ impl Placement {
                     && self.helper.is_some()
                     && ((!self.wired_state && self.state.is_some_and(|v| v > 0))
                         || terrain.is_some_and(|map| map.blocked_area(self.tile, self.size))
-                        || needs_helper(self.tile, self.z, top, self.size));
+                        || needs_helper_on(self.tile, self.z, top, self.size, floor));
                 if !self.saved_stack && self.helper.is_none() && !at_height(top, self.z) {
                     return Err(format!(
                         "{} needs height {:.2}, but the stack is {top:.2}. Adjust it before retrying or select a stack tile.",
@@ -482,12 +497,12 @@ impl Placement {
             }
             if self.using_helper {
                 let h = self.helper.as_mut().ok_or("A stack tile is required.")?;
-                if !h.prepare_for(now, self.tile, self.z, self.size)? {
+                if !h.prepare_on(now, self.tile, self.z, self.size, floor)? {
                     return Ok(None);
                 }
             }
             if !self.wired_state && self.state.is_some_and(|v| v > 0) && !floor_first(&self.class) {
-                self.work = Some(self.work_spot(staging)?);
+                self.work = Some(self.work_spot(staging, floor)?);
             }
             let drop_tile = self.drop_tile();
             // Read only the anchor and only once per request. A matching
@@ -540,7 +555,7 @@ impl Placement {
             self.waiting = Some(now);
             return Ok(None);
         }
-        if !StateChange::poll(&mut self.change, now, self.helper.as_mut())? {
+        if !StateChange::poll_on(&mut self.change, now, self.helper.as_mut(), floor)? {
             return Ok(None);
         }
         if self.ambiguous {
@@ -651,7 +666,7 @@ impl Placement {
                 }
                 Correction::Select | Correction::Prepare => {
                     self.correction = Correction::Prepare;
-                    if h.prepare_for(now, self.tile, self.z, self.size)? {
+                    if h.prepare_on(now, self.tile, self.z, self.size, floor)? {
                         // The live ID has passed the class, source and tile
                         // checks above. Reseat this item, never drop another.
                         Furniture.move_to(f.id, self.tile, self.direction);
@@ -699,7 +714,7 @@ impl Placement {
                     f.height,
                 )
             } else {
-                StateChange::start(&f, wanted, now, self.helper.as_ref(), staging)?
+                StateChange::start(&f, wanted, now, self.helper.as_ref(), staging, floor)?
             });
             return Ok(None);
         }

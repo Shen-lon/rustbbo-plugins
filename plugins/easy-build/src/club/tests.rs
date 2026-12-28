@@ -576,6 +576,99 @@ fn stock_fixture(
 }
 
 #[test]
+fn group_admin_paste_keeps_its_confirmed_bc_spare_until_done() {
+    use crate::{
+        EasyBuild,
+        import_tests::{owned, placed, room},
+    };
+    use plugins::prelude::*;
+    let panel = EasyBuild::PANEL;
+    let code = "tile_stackmagic";
+    let lamp = serde_json::json!({"furni":[{"id":1,"className":"lamp","location":{"x":0,"y":0}}]});
+    let mut c = room(lamp, &["lamp"]);
+    c.change_room(|r| {
+        r.rights = RoomRights::Admin;
+        r.owner = "Another builder".into();
+    });
+    c.builders_lend(code);
+    c.when(|| Room.tiles(), vec![(1, 1).into()]);
+    c.when(|| Room.height((1, 1)), Some(0.));
+    let mut seed = super::Club::default();
+    seed.cache.status();
+    seed.cache.page(
+        8,
+        vec![Product {
+            type_id: 5103,
+            offer_id: 17911,
+            label: code.into(),
+            extra: String::new(),
+            free: true,
+        }],
+    );
+    seed.cache.save();
+    c.open(panel)
+        .click("Settings")
+        .pick("Furniture source", "Prefer inventory")
+        .pick("Stacking", "Drop a spare")
+        .click("Done");
+    c.open(panel)
+        .tab("Presets")
+        .click("nav_library")
+        .click("From clipboard");
+    let tick = Duration::from_secs(1);
+    c.wait(Duration::from_secs(3));
+    c.happens(event(Incoming::BuildersClubSubscriptionStatus, (10, 10, 0)));
+    c.happens(event(Incoming::BuildersClubFurniCount, 1));
+    c.wait(tick);
+    assert!(
+        c.click_tile((3, 4)).is_cancelled(),
+        "{}",
+        c.open(panel).story()
+    );
+    c.wait(tick);
+    c.open(panel).click("Paste here");
+    c.wait(tick);
+    assert!(
+        c.did(|| Inventory.place_lent_at(
+            code,
+            (1, 1),
+            FurniLook {
+                direction: Some(Direction::North),
+                ..Default::default()
+            }
+        )),
+        "{}",
+        c.open(panel).story()
+    );
+    let spare = Furni {
+        id: (i32::MAX - 90).into(),
+        owner_id: 7,
+        tile: Some((1, 1).into()),
+        class: owned(-2, code).class,
+        ..Default::default()
+    };
+    c.when(|| Furniture.with_id(spare.id), Some(spare.clone()));
+    c.happens(FurniAdded {
+        furni: spare.clone(),
+    });
+    c.wait(tick);
+    assert!(
+        !c.did(|| Furniture.pick_up(spare.id)),
+        "{}",
+        c.open(panel).story()
+    );
+    assert!(
+        c.did(|| Inventory.place_at(-1, (3, 4))),
+        "{}",
+        c.open(panel).story()
+    );
+    placed(&mut c, owned(-1, "lamp"), 91, (3, 4));
+    c.wait(tick);
+    assert!(c.did(|| Furniture.pick_up(spare.id)));
+    assert!(!c.did(|| Furniture.pick_up(91.into())));
+}
+
+#[test]
 fn cached_bc_tile_requires_a_live_loan_before_sending_a_drop() {
     use plugins::prelude::*;
     let code = "tile_stackmagic4x4";
@@ -980,6 +1073,7 @@ fn reserve_the_last_loan_for_a_missing_stack_tile_before_optional_loans() {
     assert_eq!((cart.own_count, cart.club_count), (2, 1));
     assert!(matches!(cart.items[0], Supply::Owned(_)));
     let tile = |s: &Supply| match s {
+        Supply::ByKind(_) => panic!("a small inventory must reserve the original ID"),
         Supply::Owned(item) => {
             assert_eq!(item.id, -2);
             false
@@ -1159,3 +1253,45 @@ fn prefer_inventory_uses_only_one_loan_for_two_lamps_with_one_owned() {
 
 #[path = "pattern_test.rs"]
 mod pattern_test;
+
+#[test]
+fn forced_types_keep_inventory_when_bc_is_available_and_capacity_changes() {
+    for mode in ["Prefer Builders' Club", "Builders' Club only"] {
+        let (_c, club, mut p, items) =
+            stock_fixture(&["lamp", "lamp", "chair", "tile_stackmagic4x4"], 10);
+        p.furni.pop();
+        let options = Options::from_settings(mode, "Automatic", "4 × 4");
+        let mut stock = Stock::count(&p, options);
+        stock.forced.insert("lamp".into());
+        stock.add(items.clone());
+        assert!(!stock.wanted_with_tools(options).contains("lamp"));
+        let mut cart = stock.allocate(&p, options, &club).unwrap();
+        assert!(matches!(cart.spare, Some(Supply::Club(_))));
+        cart.release_unused_loan(&club);
+        assert!(matches!(
+            cart.items.as_slice(),
+            [Supply::Owned(_), Supply::Owned(_), Supply::Club(_)]
+        ));
+        assert_eq!((cart.own_count, cart.permanent_loans()), (2, 1));
+        let mut missing = Stock::count(&p, options);
+        missing.forced.insert("lamp".into());
+        missing.add(items[1..].to_vec());
+        let cart = missing.allocate(&p, options, &club).unwrap();
+        assert!(cart.forced_missing && cart.items.is_empty() && cart.unavailable.is_empty());
+    }
+}
+
+#[test]
+fn forced_saved_stack_tile_and_spare_have_separate_sources() {
+    let code = "tile_stackmagic4x4";
+    for mode in ["Prefer Builders' Club", "Builders' Club only"] {
+        let (_c, club, p, items) = stock_fixture(&[code], 1);
+        let options = Options::from_settings(mode, "Drop a spare", "4 × 4");
+        let mut stock = Stock::count(&p, options);
+        stock.forced.insert(code.into());
+        stock.add(items);
+        let cart = stock.allocate(&p, options, &club).unwrap();
+        assert!(matches!(cart.items.as_slice(), [Supply::Owned(_)]));
+        assert!(matches!(cart.spare, Some(Supply::Club(_))));
+    }
+}

@@ -58,11 +58,8 @@ impl Batch {
                 Action::Set(..) => f == original,
             })
             .ok_or("A selected item changed. Select again.")?;
-        if Me.about().is_none_or(|me| {
-            f.owner_id != me.id && !(info.is_mine() && placement::club_id(f.id.number))
-        }) {
-            return Err("Select only your furniture or your room's BC items.".into());
-        }
+        let actor = Me.about().ok_or("Check room building rights.")?.id;
+        self.action.check_item(&info, actor, &f)?;
         // A previous pickup can take seconds. Re-read just this original's
         // replacement pieces immediately before sending its pickup.
         if let Some(groups) = &self.replacements {
@@ -105,24 +102,45 @@ fn value(f: &Furni, key: &str) -> i32 {
     }
 }
 
-fn check_ownership(room: i32, items: &[Furni]) -> Result<(), String> {
-    let info = Room
-        .info()
-        .filter(|r| r.id == room && r.can_build())
-        .ok_or("Check room building rights.")?;
-    let actor = Me.about().map(|m| m.id);
-    if items
-        .iter()
-        .any(|f| Some(f.owner_id) != actor && !(info.is_mine() && placement::club_id(f.id.number)))
-    {
-        return Err("Select only your furniture or your room's BC items.".into());
+impl Action {
+    fn check_item(self, info: &RoomInfo, actor: i32, f: &Furni) -> Result<(), &'static str> {
+        if actor <= 0 {
+            return Err("Check room building rights.");
+        }
+        // Both floor and wall loans use BC IDs. Rustbbo routes a group
+        // admin's Eject button through the same pick_up action.
+        let club = placement::club_id(f.id.number);
+        if f.owner_id == actor || (club && info.is_mine()) {
+            return Ok(());
+        }
+        match self {
+            Self::Pickup if club && info.rights == RoomRights::Admin => Ok(()),
+            Self::Pickup if club => {
+                Err("Only the room owner or a group admin can return these BC items.")
+            }
+            Self::Pickup => {
+                Err("The selection includes another player's furniture. Deselect it to continue.")
+            }
+            Self::Set(..) => Err("Select only your furniture or your room's BC items."),
+        }
     }
-    Ok(())
+
+    fn check_selection(self, room: i32, items: &[Furni]) -> Result<(), String> {
+        let info = Room
+            .info()
+            .filter(|r| r.id == room && r.can_build())
+            .ok_or("Check room building rights.")?;
+        let actor = Me.about().ok_or("Check room building rights.")?.id;
+        for f in items {
+            self.check_item(&info, actor, f)?;
+        }
+        Ok(())
+    }
 }
 
 impl Replacement {
     pub(crate) fn check_pickup(&self) -> Result<(), String> {
-        check_ownership(self.room, &self.originals)
+        Action::Pickup.check_selection(self.room, &self.originals)
     }
 
     // Only the confirmed "Replace & pick up originals" path calls this.
@@ -161,7 +179,7 @@ impl Replacement {
         if !self.matches_original(original, current.as_ref()) {
             return Err("Originals changed. Select again.".into());
         }
-        check_ownership(self.room, std::slice::from_ref(original))?;
+        Action::Pickup.check_selection(self.room, std::slice::from_ref(original))?;
         original.pick_up();
         self.pending_pickup = Some((original.id, Clock.open_for() + Duration::from_secs(8)));
         Ok(false)
@@ -175,8 +193,10 @@ impl Mover {
         if matches!(action, Action::Pickup) {
             items.extend(self.edit.walls.values().cloned());
         }
-        if let Err(why) = check_ownership(room, &items) {
-            self.dismiss_pickup();
+        if let Err(why) = action.check_selection(room, &items) {
+            if self.dismiss_pickup() {
+                Chat.notice(&why);
+            }
             self.message = why;
             return;
         }
@@ -251,7 +271,9 @@ impl Mover {
                 batch.items.len()
             ),
         };
-        if batch.replacements.is_some() {
+        if matches!(batch.action, Action::Pickup)
+            && (batch.replacements.is_some() || batch.done < batch.items.len())
+        {
             Chat.notice(&message);
         }
         self.reset();

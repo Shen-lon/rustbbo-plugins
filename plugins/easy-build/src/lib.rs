@@ -805,6 +805,20 @@ impl Events for EasyBuild {
         }
     }
 
+    fn furni_arrived(&mut self, arrived: &FurniArrived) {
+        if let Some(job) = self.importing.as_mut() {
+            job.arrived(&arrived.furni);
+        }
+    }
+
+    fn inventory_loaded(&mut self, loaded: &InventoryLoaded) {
+        if loaded.part == Belongings::Furni
+            && let Some(job) = self.importing.as_mut()
+        {
+            job.inventory_reloaded();
+        }
+    }
+
     fn furni_gone(&mut self, gone: &FurniGone) {
         self.mover.gone(&gone.furni);
         if let Some(job) = self.importing.as_mut() {

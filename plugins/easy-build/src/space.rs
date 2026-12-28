@@ -2,53 +2,144 @@
 use crate::{area::Area, placement, staging::Staging, supply::Options};
 use plugins::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    cell::{OnceCell, Ref, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 pub(crate) struct Space {
     pub staging: Option<Staging>,
     pub spare: Option<Tile>,
 }
 
-pub(crate) fn occupied_tiles(room: &RoomInfo) -> BTreeSet<Tile> {
-    let mut occupied = BTreeSet::new();
-    for item in Furniture.all() {
-        let Some(t) = item.tile.filter(|_| !item.id.on_wall) else {
-            continue;
-        };
-        let (w, h) = placement::dimensions(&item.class, item.direction);
-        for x in t.x.max(0)..t.x.saturating_add(w).min(room.width) {
-            for y in t.y.max(0)..t.y.saturating_add(h).min(room.length) {
-                occupied.insert(Tile { x, y });
-            }
+// A paste owns this index from the first spatial check through cleanup.
+// Other tools use short-lived instances. Only geometry and IDs are reused.
+// State, rights, receipts and heights still come from the live client.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct Floor(Rc<RefCell<Option<Snapshot>>>);
+
+#[derive(Debug)]
+struct Snapshot {
+    items: Vec<Furni>,
+    index: HashMap<FurniId, usize>,
+    occupied: OnceCell<BTreeSet<Tile>>,
+}
+
+impl Snapshot {
+    fn load() -> Self {
+        let items = Furniture.all();
+        let index = items.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+        Self {
+            items,
+            index,
+            occupied: OnceCell::new(),
         }
     }
-    occupied
+
+    fn occupied(&self, room: &RoomInfo) -> &BTreeSet<Tile> {
+        self.occupied.get_or_init(|| {
+            let mut occupied = BTreeSet::new();
+            for item in &self.items {
+                let Some(t) = item.tile.filter(|_| !item.id.on_wall) else {
+                    continue;
+                };
+                let (w, h) = placement::dimensions(&item.class, item.direction);
+                for x in t.x.max(0)..t.x.saturating_add(w).min(room.width) {
+                    for y in t.y.max(0)..t.y.saturating_add(h).min(room.length) {
+                        occupied.insert(Tile { x, y });
+                    }
+                }
+            }
+            occupied
+        })
+    }
+}
+
+impl Floor {
+    fn snapshot(&self) -> Ref<'_, Snapshot> {
+        if self.0.borrow().is_none() {
+            *self.0.borrow_mut() = Some(Snapshot::load());
+        }
+        Ref::map(self.0.borrow(), |state| state.as_ref().unwrap())
+    }
+
+    pub fn items(&self) -> Ref<'_, [Furni]> {
+        Ref::map(self.snapshot(), |s| s.items.as_slice())
+    }
+
+    pub fn occupied(&self, room: &RoomInfo) -> Ref<'_, BTreeSet<Tile>> {
+        Ref::map(self.snapshot(), |s| s.occupied(room))
+    }
+
+    pub fn changed(&self, f: &Furni) {
+        if f.id.on_wall {
+            return;
+        }
+        let mut data = self.0.borrow_mut();
+        let Some(s) = data.as_mut() else { return };
+        if let Some(&i) = s.index.get(&f.id) {
+            let previous = &s.items[i];
+            if previous.tile == f.tile
+                && previous.direction == f.direction
+                && previous.class == f.class
+            {
+                // A vertical move affects trigger checks, but not occupancy.
+                s.items[i].height = f.height;
+                return;
+            }
+            s.items[i] = f.clone();
+        } else {
+            s.index.insert(f.id, s.items.len());
+            s.items.push(f.clone());
+        }
+        s.occupied.take();
+    }
+
+    pub fn removed(&self, id: FurniId) {
+        let mut data = self.0.borrow_mut();
+        let Some(s) = data.as_mut() else { return };
+        if let Some(i) = s.index.remove(&id) {
+            s.items.swap_remove(i);
+            if let Some(moved) = s.items.get(i) {
+                s.index.insert(moved.id, i);
+            }
+            s.occupied.take();
+        }
+    }
+
+    pub fn clear(&self) {
+        self.0.borrow_mut().take();
+    }
+}
+
+pub(crate) fn occupied_tiles(room: &RoomInfo) -> BTreeSet<Tile> {
+    Floor::default().occupied(room).clone()
 }
 
 impl Space {
     /// Pick the nearest empty, level footprint. Reuse the room snapshot for
     /// the entire search, including rugs and rotated pieces that overhang it.
+    #[cfg(test)]
     pub fn spare(
         room: &RoomInfo,
         near: Tile,
         code: &str,
         reserved: impl Fn(Tile) -> bool,
     ) -> Option<Tile> {
-        Self::empty(room, near, placement::stack_size(code)?, None, reserved)
+        Self::empty_on(
+            &Floor::default(),
+            room,
+            near,
+            &[placement::stack_size(code)?],
+            None,
+            reserved,
+        )
+        .map(|(at, _)| at)
     }
 
-    pub fn empty(
-        room: &RoomInfo,
-        near: Tile,
-        size: (i32, i32),
-        preferred: Option<Tile>,
-        reserved: impl Fn(Tile) -> bool,
-    ) -> Option<Tile> {
-        Self::empty_for_sizes(room, near, &[size], preferred, reserved).map(|(at, _)| at)
-    }
-
-    /// Try footprints in preference order. Occupancy, sorted floor tiles
-    /// and height reads are shared only within this synchronous search.
-    pub fn empty_for_sizes(
+    pub fn empty_on(
+        floor: &Floor,
         room: &RoomInfo,
         near: Tile,
         sizes: &[(i32, i32)],
@@ -58,7 +149,7 @@ impl Space {
         if sizes.is_empty() {
             return None;
         }
-        let occupied = occupied_tiles(room);
+        let occupied = floor.occupied(room);
         let free = |t: Tile| Some(t) != room.door && !reserved(t) && !occupied.contains(&t);
         let mut levels = BTreeMap::new();
         let mut level = |tile| {
@@ -111,7 +202,19 @@ impl Space {
         None
     }
 
+    #[cfg(test)]
     pub fn find(
+        room: &RoomInfo,
+        start: Tile,
+        triggers: usize,
+        options: Options,
+        reserved: impl Fn(Tile) -> bool,
+    ) -> Result<Self, String> {
+        Self::find_on(&Floor::default(), room, start, triggers, options, reserved)
+    }
+
+    pub fn find_on(
+        floor: &Floor,
         room: &RoomInfo,
         start: Tile,
         triggers: usize,
@@ -123,7 +226,7 @@ impl Space {
             .floor_height(start)
             .filter(|z| z.is_finite() && *z >= 0.0)
             .ok_or("Choose a clear, level tile.")?;
-        let occupied = occupied_tiles(room);
+        let occupied = floor.occupied(room);
         let free = |t: Tile| {
             t.x >= 0
                 && t.y >= 0
@@ -217,6 +320,47 @@ mod tests {
     use super::*;
     use crate::EasyBuild;
     use plugins::testing::Client;
+
+    #[test]
+    fn shared_floor_tracks_overlapping_items_rotation_removal_and_reset() {
+        let mut c = Client::with(EasyBuild::default());
+        let room = Room.info().unwrap();
+        let mut rug = Furni {
+            id: 21.into(),
+            tile: Some((1, 1).into()),
+            direction: Direction::North,
+            ..Default::default()
+        };
+        rug.class.width = 2;
+        rug.class.length = 1;
+        c.when(|| Furniture.all(), vec![rug.clone()]);
+        let floor = Floor::default();
+        let view = floor.clone();
+        assert!(view.occupied(&room).contains(&(2, 1).into()));
+        // A second host snapshot must not be needed while the job is alive.
+        c.when(|| Furniture.all(), vec![]);
+        let mut lamp = Furni {
+            id: 22.into(),
+            tile: Some((2, 1).into()),
+            ..Default::default()
+        };
+        floor.changed(&lamp);
+        floor.changed(&lamp);
+        rug.direction = Direction::East;
+        floor.changed(&rug);
+        assert_eq!(view.items().len(), 2);
+        assert_eq!(view.occupied(&room).len(), 3);
+        assert!(view.occupied(&room).contains(&(1, 2).into()));
+        floor.removed(rug.id);
+        lamp.tile = Some((3, 3).into());
+        floor.changed(&lamp);
+        assert_eq!(*view.occupied(&room), BTreeSet::from([(3, 3).into()]));
+        lamp.height = 1.5;
+        floor.changed(&lamp);
+        assert_eq!(view.items()[0].height, 1.5);
+        floor.clear();
+        assert!(view.items().is_empty());
+    }
 
     #[test]
     fn auto_spare_avoids_overhangs_doors_snapshot_and_uneven_tiles() {

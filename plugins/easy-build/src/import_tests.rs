@@ -15,7 +15,7 @@ mod repeat_tests;
 #[path = "trigger_tests.rs"]
 mod trigger_tests;
 
-fn room(json: Value, classes: &[&str]) -> Client<EasyBuild> {
+pub(crate) fn room(json: Value, classes: &[&str]) -> Client<EasyBuild> {
     // Most fixtures exercise placement without a helper. The default spare
     // and existing-tile paths have separate end-to-end cases.
     let mut c = Client::with(EasyBuild {
@@ -50,7 +50,7 @@ fn room(json: Value, classes: &[&str]) -> Client<EasyBuild> {
     c
 }
 
-fn owned(id: i32, code: &str) -> OwnedFurni {
+pub(crate) fn owned(id: i32, code: &str) -> OwnedFurni {
     OwnedFurni {
         id,
         class: FurniClass {
@@ -63,7 +63,7 @@ fn owned(id: i32, code: &str) -> OwnedFurni {
     }
 }
 
-fn placed(c: &mut Client<EasyBuild>, owned: OwnedFurni, id: i32, tile: (i32, i32)) {
+pub(crate) fn placed(c: &mut Client<EasyBuild>, owned: OwnedFurni, id: i32, tile: (i32, i32)) {
     let f = Furni {
         id: id.into(),
         tile: Some(tile.into()),
@@ -212,6 +212,102 @@ fn rate_setting_is_hidden_resettable_and_preserves_the_original_default() {
         .click("Back to settings");
     assert_eq!(c.plugin().step_ms, 200);
     assert!(c.open(panel).shows("Furniture source"));
+}
+
+#[test]
+fn large_inventory_binds_each_copy_only_after_the_previous_receipt() {
+    let save = json!({"furni":[
+        {"id":1,"className":"lamp","location":{"x":0,"y":0}},
+        {"id":2,"className":"lamp","location":{"x":1,"y":0}}
+    ]});
+    let mut c = room(save, &[]);
+    let first = owned(-21, "lamp");
+    let second = owned(-55, "lamp");
+    c.when(
+        || Inventory.kinds(),
+        vec![
+            OwnedKind {
+                class: first.class.clone(),
+                count: 2,
+            },
+            OwnedKind {
+                class: owned(-22, "other").class,
+                count: 18000,
+            },
+        ],
+    );
+    c.when(|| Inventory.find("lamp"), Some(first.clone()));
+    load(&mut c);
+    c.click_tile((3, 4));
+    c.wait(Duration::from_secs(1));
+    c.open(EasyBuild::PANEL).click("Paste here");
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Inventory.place_at(first.id, (3, 4))));
+    c.when(|| Inventory.find("lamp"), Some(second.clone()));
+    c.wait(Duration::from_secs(1));
+    assert!(!c.did(|| Inventory.place_at(second.id, (4, 4))));
+    placed(&mut c, first, 171, (3, 4));
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Inventory.place_at(second.id, (4, 4))));
+    placed(&mut c, second, 172, (4, 4));
+    c.wait(Duration::from_secs(1));
+    assert!(c.open(EasyBuild::PANEL).story().contains("2 placed"));
+}
+
+#[test]
+fn grouped_stock_protects_forced_quantities_and_reserves_a_real_spare() {
+    use crate::supply::{Options, Source, Stock, Supply};
+    let mut c = room(lamp(), &[]);
+    let lamp = owned(-21, "lamp");
+    let tile = owned(-25, "tile_stackmagic");
+    let p: preset::Preset = serde_json::from_value(json!({"furni":[
+        {"id":1,"className":"lamp","location":{"x":0,"y":0}},
+        {"id":2,"className":"lamp","location":{"x":1,"y":0}}
+    ]}))
+    .unwrap();
+    c.when(
+        || Inventory.kinds(),
+        vec![
+            OwnedKind {
+                class: tile.class.clone(),
+                count: 1,
+            },
+            OwnedKind {
+                class: lamp.class.clone(),
+                count: 1,
+            },
+            OwnedKind {
+                class: owned(-22, "other").class,
+                count: 18000,
+            },
+        ],
+    );
+    c.when(|| Inventory.find("tile_stackmagic"), Some(tile.clone()));
+    let options = Options::from_settings("Prefer Builders' Club", "Drop a spare", "1 × 1");
+    let mut stock = Stock::count(&p, options);
+    stock.forced.insert("lamp".into());
+    assert!(
+        stock
+            .inventory(Source::PreferClub, Duration::ZERO, Duration::ZERO)
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    let club = crate::club::Club::default();
+    assert!(stock.allocate(&p, options, &club).unwrap().forced_missing);
+    c.when(|| Inventory.count("lamp"), 2);
+    assert!(stock.recount(&lamp));
+    assert!(stock.recount(&lamp));
+    let cart = stock.allocate(&p, options, &club).unwrap();
+    assert_eq!(cart.own_count, 3);
+    assert_eq!(stock.tools(&cart).get(&tile.id), Some(&tile));
+    assert!(matches!(cart.spare,Some(Supply::Owned(ref f)) if f.id == tile.id));
+    c.when(|| Inventory.find("lamp"), Some(owned(-91, "wrong_type")));
+    assert!(
+        cart.items[0]
+            .start(&p.furni[0], (3, 4).into(), 0., None)
+            .is_err()
+    );
 }
 
 #[test]
@@ -1227,6 +1323,44 @@ fn rejected_variable_save() -> Client<EasyBuild> {
     );
     assert!(!c.done().iter().any(|call| call.contains("UpdateAction")));
     c
+}
+
+#[test]
+fn continuing_past_a_removed_variable_skips_its_write_and_dependent_effect() {
+    let mut c = rejected_variable_save();
+    let f = Furni {
+        id: 71330.into(),
+        tile: Some((3, 4).into()),
+        class: owned(-2, "wf_var_user").class,
+        ..Default::default()
+    };
+    c.when(|| Furniture.with_id(f.id), None);
+    c.happens(FurniRemoved { furni: f });
+    c.close(EasyBuild::PANEL);
+    c.wait(Duration::from_secs(30));
+    assert!(c.plugin().timer.is_stopped());
+    c.command(":ez");
+    let story = c.open(EasyBuild::PANEL).story();
+    assert!(
+        story.contains("wf_var_user") && story.contains("71330") && story.contains("Continue"),
+        "{story}"
+    );
+    c.open(EasyBuild::PANEL).click("Continue");
+    assert!(c.plugin().timer.is_running());
+    c.wait(Duration::from_secs(2));
+    let story = c.open(EasyBuild::PANEL).story();
+    assert!(
+        story.contains("1 placed") && story.contains("3 skipped"),
+        "{story}"
+    );
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|call| call.contains("UpdateVariable"))
+            .count(),
+        1
+    );
+    assert!(!c.done().iter().any(|call| call.contains("UpdateAction") || call.contains("WiredGetAllVariablesDiffs")));
 }
 
 #[test]
@@ -2247,6 +2381,25 @@ fn replace_place_only_never_precollects_a_roller() {
 }
 
 #[test]
+fn group_admin_can_replace_a_club_roller_but_must_wait_for_its_return() {
+    let (mut c, old, _) = replacing_on(i32::MAX - 51, 100, None, |c, all| {
+        c.change_room(|r| r.rights = RoomRights::Admin);
+        all[0].class = owned(-7, "sf_roller").class;
+        c.happens(stack_map(&[]));
+    });
+    c.open(EasyBuild::PANEL)
+        .click("Replace & pick up originals");
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| old.pick_up()));
+    assert!(!c.did(|| Inventory.place_at(-1, (3, 4))));
+    c.when(|| Furniture.with_id(old.id), None);
+    c.when(|| Furniture.all(), Vec::new());
+    c.happens(FurniRemoved { furni: old });
+    c.wait(Duration::from_secs(1));
+    assert!(c.did(|| Inventory.place_at(-1, (3, 4))));
+}
+
+#[test]
 fn replace_checks_ownership_and_rechecks_the_exact_roller_before_pickup() {
     for owner in [42, 100] {
         let (mut c, mut old, _) = replacing_on(44, owner, None, |c, all| {
@@ -2844,4 +2997,68 @@ fn replace_source_override_does_not_change_preference() {
     assert_eq!(c.plugin().source, "Inventory only");
     c.open(p).click("Edit replacement");
     assert!(c.open(p).shows("Source · Inventory only"));
+}
+
+#[test]
+fn force_inventory_by_type_blocks_shortages_in_both_bc_modes() {
+    let save = json!({"furni":[
+        {"id":1,"className":"lamp","location":{"x":0,"y":0}},
+        {"id":2,"className":"lamp","location":{"x":1,"y":0}}
+    ]});
+    let items = save["furni"].as_array().unwrap();
+    let lamps = format!(
+        "{} × {}",
+        items[0]["className"].as_str().unwrap(),
+        items.len()
+    );
+    let panel = EasyBuild::PANEL;
+    for mode in ["Prefer Builders' Club", "Builders' Club only"] {
+        let mut c = room(save.clone(), &["lamp"]);
+        load(&mut c);
+        assert!(!c.open(panel).shows("Force inventory by type"));
+        c.open(panel).pick("Furniture source", "Prefer inventory");
+        c.wait(Duration::from_secs(10));
+        assert!(!c.open(panel).shows("Force inventory by type"));
+        c.open(panel).pick("Furniture source", mode);
+        c.wait(Duration::from_secs(10));
+        c.open(panel)
+            .click("Force inventory by type")
+            .toggle(&lamps)
+            .click("Cancel");
+        c.open(panel).click("Force inventory by type");
+        assert!(!c.open(panel).is_on(&lamps));
+        c.open(panel).toggle(&lamps).click("Done");
+        c.wait(Duration::from_secs(2));
+        let story = c.open(panel).story();
+        assert!(
+            story.contains("Not enough inventory") && story.contains("lamp · 1 / 2"),
+            "{story}"
+        );
+        assert!(
+            !story.contains("Paste the preset anyway") && !story.contains("Paste here"),
+            "{story}"
+        );
+        assert!(!c.click_tile((3, 4)).is_cancelled());
+        c.when(
+            || Inventory.furni(),
+            vec![owned(-1, "lamp"), owned(-2, "lamp")],
+        );
+        c.open(panel).click("Check again");
+        c.wait(Duration::from_secs(2));
+        assert!(c.click_tile((3, 4)).is_cancelled());
+        c.wait(Duration::from_secs(1));
+        assert!(c.open(panel).shows("2 from inventory"));
+        c.when(|| Inventory.furni(), vec![owned(-1, "lamp")]);
+        c.happens(FurniGone {
+            furni: owned(-2, "lamp"),
+        });
+        c.open(panel).click("Paste here");
+        c.wait(Duration::from_secs(2));
+        assert!(c.open(panel).shows("Not enough inventory"));
+        assert!(!c.done().iter().any(|s| s.contains("Inventory.place_at")));
+        c.open(panel).pick("Furniture source", "Inventory only");
+        c.wait(Duration::from_secs(2));
+        assert!(!c.open(panel).shows("Force inventory by type"));
+        assert!(c.open(panel).shows("Paste the preset anyway"));
+    }
 }

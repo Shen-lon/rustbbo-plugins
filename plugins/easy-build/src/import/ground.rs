@@ -27,7 +27,7 @@ impl Import {
         {
             return;
         }
-        let occupied = crate::space::occupied_tiles(info);
+        let occupied = self.floor.occupied(info);
         let mut reserved = BTreeMap::new();
         let mut blocked = BTreeSet::new();
         for &i in &self.adjust.grounded {

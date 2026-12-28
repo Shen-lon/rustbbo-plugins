@@ -96,6 +96,7 @@ impl Recipe {
         output: &mut Variables,
         skipped: &BTreeSet<String>,
         configured: &Ids,
+        blocked: &BTreeSet<i32>,
     ) -> Result<BTreeSet<String>, String> {
         // A failed refresh may be skipped. Never let a consumer use a
         // partial mapping or one left over from an earlier attempt.
@@ -124,7 +125,7 @@ impl Recipe {
         for step in &self.steps {
             let Op::Save(k, i) = *step else { continue };
             let (row, class) = self.row(p, k, i);
-            if class == "wf_var_reference" {
+            if blocked.contains(&row.wired_id) || class == "wf_var_reference" {
                 continue; // Its variableIds refer to the original shared variable.
             }
             let context = |why: String| format!("{why} {class} (WIRED #{}).", row.wired_id);

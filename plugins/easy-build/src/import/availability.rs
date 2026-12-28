@@ -21,6 +21,9 @@ impl Import {
         if self.selected_options() == options || !self.can_change_source() {
             return;
         }
+        if !matches!(options.source, Source::PreferClub | Source::Club) {
+            self.rules = Default::default();
+        }
         if let Some(full) = &mut self.partial {
             full.options = options;
             self.refresh(club);
@@ -58,6 +61,7 @@ impl Import {
         self.anchor = None;
         self.adjust = Default::default();
         self.ground = Default::default();
+        self.floor.clear();
         self.parking = None;
         self.staging = None;
         self.helper = None;
@@ -66,10 +70,16 @@ impl Import {
             self.options.drop_spare = false;
         }
         self.stock = Stock::count(&self.preset, self.options);
+        self.stock.forced.clone_from(&self.rules.selected);
+        self.rules.recheck = false;
+        self.rules.draft = None;
         self.stage = Stage::Inventory;
     }
 
     pub(super) fn prepare_partial(&mut self) -> Result<(), String> {
+        if self.cart.forced_missing {
+            return Err("Not enough inventory for the selected types.".into());
+        }
         let missing = &self.cart.unavailable;
         if missing.len() >= self.preset.furni.len() {
             return Err("No items are available to paste.".into());
@@ -103,7 +113,7 @@ impl Import {
             }
             note.push('.');
             if self.recipe.trigger_count > 0 {
-                note.push_str(" Triggers stay parked for review.");
+                note.push_str(" Placed triggers still move and may activate incomplete WIREDs.");
             }
         }
         if part.no_spare {
@@ -160,12 +170,17 @@ impl Import {
 
     pub(super) fn load_inventory(&mut self) {
         let now = Clock.open_for();
+        let source = if self.rules.selected.is_empty() {
+            self.options.source
+        } else {
+            Source::Owned
+        };
         match self
-            .options
-            .source
-            .inventory(self.inventory_wait.unwrap_or(now), now)
+            .stock
+            .inventory(source, self.inventory_wait.unwrap_or(now), now)
         {
             Ok(Some(items)) => {
+                self.rules.recheck = false;
                 self.inventory = items;
                 self.stage = Stage::Stock;
             }
@@ -181,7 +196,11 @@ impl Import {
 
     pub(super) fn check_stock(&mut self, club: &mut Club) {
         self.stock.add(std::mem::take(&mut self.inventory));
-        self.stage = if self.stock.begin_catalog(self.options, club, self.reusing) {
+        // BC cannot cover a forced type. Show shortages before waiting for
+        // a catalogue scan, even if other types still need offers.
+        self.stage = if !self.stock.forced_shortages(self.options).is_empty() {
+            Stage::Allocate
+        } else if self.stock.begin_catalog(self.options, club, self.reusing) {
             Stage::Club
         } else {
             Stage::Allocate
@@ -225,6 +244,8 @@ impl Import {
             // RoomLeft clears the shared BC scan during a floorplan reload.
             // Keep the verified offers for all helper sizes with this cart.
             self.kit = crate::stacker::Kit::new(self.options, club, &self.cart.items);
+            self.kit.floor = Some(self.floor.clone());
+            self.kit.owned_tiles = Some(self.stock.tools(&self.cart));
             self.stock = Stock::default();
             if self.rotation.turns != 0 {
                 self.rotation.apply(
