@@ -101,7 +101,12 @@ impl Rotation {
                     supported,
                 )
                 .map(|d| d as u8)
-                .ok_or_else(|| format!("{code} cannot face that way. The preview hasn't changed."))
+                .ok_or_else(|| {
+                    format!(
+                        "{} cannot face that way. The preview hasn't changed.",
+                        crate::labels::named(code)
+                    )
+                })
             };
             // Validate every turn before touching the current preview.
             let mut pieces = Vec::with_capacity(source.pieces.len());
@@ -254,6 +259,14 @@ mod tests {
     fn impossible_turn_is_atomic_and_does_not_change_the_current_angle() {
         let mut c = Client::with(EasyBuild::default());
         c.when(
+            || Furniture.class_named("fixed"),
+            Some(plugins::prelude::FurniClass {
+                code: "fixed".into(),
+                name: "Banc".into(),
+                ..Default::default()
+            }),
+        );
+        c.when(
             || Furniture.shape("fixed"),
             Some(FurniShape {
                 directions: vec![Direction::North],
@@ -272,7 +285,7 @@ mod tests {
         assert!(
             rot.apply(1, &mut p, &mut r, &mut cart)
                 .unwrap_err()
-                .contains("fixed")
+                .contains("Banc")
         );
         assert_eq!(rot.turns, 0);
         assert_eq!(serde_json::to_value(p).unwrap(), before);

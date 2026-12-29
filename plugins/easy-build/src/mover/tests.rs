@@ -236,7 +236,14 @@ fn room(items: &[Furni]) -> Client<EasyBuild> {
     c.when(|| Camera.is_mirrored(), false);
     c.when(|| Camera.zoom(), Zoom::Normal);
     c.when(|| Furniture.all(), items.to_vec());
+    for code in ["lamp", "hc_rllr", "cine_tile"] {
+        c.when(|| Furniture.class_named(code), None);
+    }
     for f in items {
+        c.when(
+            || Furniture.class_named(&f.class.code),
+            Some(f.class.clone()),
+        );
         c.when(|| Furniture.with_id(f.id), Some(f.clone()));
         c.when(
             || Furniture.shape(&f.class.code),
@@ -3250,7 +3257,7 @@ fn menu_resumes_parked_highlights_and_let_them_expire_without_polling() {
 }
 
 #[test]
-fn state_only_update_cannot_commit_a_stale_move_preview() {
+fn move_keeps_the_ghost_and_hidden_original_through_state_updates() {
     let mut f = lamp(1, 3, 4, 0.);
     let mut c = room(std::slice::from_ref(&f));
     c.happens(map());
@@ -3258,17 +3265,84 @@ fn state_only_update_cannot_commit_a_stale_move_preview() {
     start(&mut c);
     pick(&mut c, &f);
     c.click_tile((4, 4));
-    assert!(c.plugin().timer.is_running());
+    let panel = EasyBuild::PANEL;
+    let (handle, original) = c.plugin().mover.ghosts[&f.id].clone();
+    c.forget();
+    for state in 1..=5 {
+        f.state = state;
+        c.when(|| Furniture.all(), vec![f.clone()]);
+        c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+        c.happens(FurniChanged { furni: f.clone() });
+        // Even a full recheck of the same destination must leave it alone.
+        c.happens(map());
+        c.wait(TICK);
+        let m = &c.plugin().mover;
+        assert_eq!(m.ghosts[&f.id].0, handle);
+        assert_eq!(m.ghosts[&f.id].1, original);
+        assert_eq!(m.paints[&f.id], Paint::new().hide());
+        assert!(m.message.is_empty());
+    }
+    assert!(!c.did(|| handle.remove()));
+    assert!(!c.did(|| Things::OneFurni(f.id).clean()));
+    assert!(!c.did(|| Scenery.clean_all()));
+    assert!(!c.done().iter().any(|call| call.contains("change_ghost(")));
+
+    c.open(panel).slide("X", 2);
+    let (id, moved) = c.plugin().mover.ghosts[&f.id].clone();
+    assert_eq!(id, handle);
+    assert_eq!(moved.tile, (5, 4).into());
+    assert_eq!(moved.state, f.state);
+    assert!(c.did(|| handle.change(&moved)));
+    assert!(!c.did(|| handle.remove()));
+
     f.state += 1;
     c.when(|| Furniture.all(), vec![f.clone()]);
-    c.happens(FurniChanged { furni: f.clone() });
-    c.open(EasyBuild::PANEL).click("Move here");
-    assert!(!c.plugin().mover.running());
-    assert!(c.plugin().mover.message.contains("selection changed"));
-    assert!(!c.did(|| f.move_to((4, 4))));
-    c.close(EasyBuild::PANEL);
-    c.wait(Duration::from_secs(3));
-    assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());
+    c.open(panel).click("Move here");
+    assert!(c.plugin().mover.running());
+    f.state += 1;
+    c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+    c.wait(TICK);
+    assert!(c.did(|| f.move_to((5, 4))));
+    f.tile = Some((5, 4).into());
+    f.state += 1;
+    c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+    c.wait(TICK);
+    assert!(c.open(panel).shows("Moved 1 of 1."));
+    assert!(!c.did(|| Furniture.use_it(f.id)));
+    assert!(c.plugin().fade_timer.is_stopped());
+}
+
+#[test]
+fn move_state_tolerance_does_not_hide_identity_or_position_changes() {
+    let f = lamp(1, 3, 4, 0.);
+    for change in 0..7 {
+        let mut c = room(std::slice::from_ref(&f));
+        c.happens(map());
+        preview(&mut c, &f, (4, 4), 0.);
+        start(&mut c);
+        pick(&mut c, &f);
+        c.click_tile((4, 4));
+        let mut changed = f.clone();
+        changed.state += 1;
+        match change {
+            0 => changed.owner_id += 1,
+            1 => changed.class.code = "hc_rllr".into(),
+            2 => changed.tile = Some((3, 5).into()),
+            3 => changed.direction = Direction::East,
+            4 => changed.height += 0.1,
+            5 => changed.owner = "other".into(),
+            _ => changed.id = 2.into(),
+        }
+        c.when(|| Furniture.all(), vec![changed.clone()]);
+        c.open(EasyBuild::PANEL).click("Move here");
+        assert!(!c.plugin().mover.running());
+        assert!(c.plugin().mover.message.contains("selection changed"));
+        assert!(!c.did(|| f.move_to((4, 4))));
+        c.close(EasyBuild::PANEL);
+        c.wait(Duration::from_secs(3));
+        assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());
+        assert!(c.plugin().fade_timer.is_stopped());
+    }
 }
 
 #[test]
@@ -3544,4 +3618,41 @@ fn rechecks_each_replacement_before_the_next_pickup() {
     mover.batch_tick();
     assert!(!c.did(|| Furniture.pick_up(old[1].id)));
     assert!(mover.message.contains("Kept original"));
+}
+
+#[test]
+fn failed_helper_return_waits_for_a_decision_then_can_be_left_in_place() {
+    let f = lamp(1, 3, 4, 0.);
+    let mut h = helper();
+    let mut c = room(&[f.clone(), h.clone()]);
+    let mut run = Run::new(1, Some(&h)).unwrap();
+    let selected = sel(&[f]);
+    let steps = [plan::Step {
+        id: 1.into(),
+        direction: Direction::North,
+        tile: (5, 4).into(),
+        height: 1.,
+    }];
+    let t = Terrain::default();
+    let tick = |r: &mut Run| r.tick(&selected, &steps, &t);
+    assert!(tick(&mut run).is_none());
+    assert!(c.did(|| h.move_to((5, 4))));
+    h.tile = Some((5, 4).into());
+    c.when(|| Furniture.with_id(h.id), Some(h.clone()));
+    assert!(tick(&mut run).is_none());
+    assert!(!c.did(|| Furniture.move_to(1.into(), (5, 4), Direction::North)));
+    h.height = 1.;
+    c.when(|| Furniture.with_id(h.id), Some(h.clone()));
+    c.when(|| Room.height((5, 4)), Some(1.));
+    assert!(tick(&mut run).is_none());
+    assert!(c.did(|| Furniture.move_to(1.into(), (5, 4), Direction::North)));
+    c.when(|| Furniture.with_id(1.into()), Some(lamp(1, 5, 4, 1.)));
+    assert!(tick(&mut run).is_none());
+    assert!(c.did(|| h.move_to((1, 1))));
+
+    c.when(|| Furniture.with_id(h.id), None);
+    assert!(tick(&mut run).is_none());
+    assert!(run.pause.is_some() && run.restoring);
+    run.leave_helper();
+    assert!(tick(&mut run).unwrap().contains("Check the stack tile"));
 }

@@ -183,6 +183,7 @@ fn repeat_paste_uses_saved_offers_and_charges_the_confirmed_loan_once() {
         .tab("Presets")
         .click("nav_library")
         .click("Last copy");
+    c.open(EasyBuild::PANEL).click("Advanced information");
     let story = c.open(EasyBuild::PANEL).story();
     assert!(
         story.contains("Paste preview") && story.contains("1 from BC"),
@@ -1204,6 +1205,7 @@ fn replace_prefers_bc_with_an_identical_inventory_copy_and_shows_actual_source()
     c.wait(tick);
     c.open(p).story();
     c.wait(tick);
+    c.open(p).click("Advanced information");
     assert!(
         c.open(p).shows("1 from BC, 0 from inventory"),
         "{}",

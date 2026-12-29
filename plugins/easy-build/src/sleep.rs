@@ -6,6 +6,7 @@ impl EasyBuild {
     // SDK redraws can switch tabs or close a preview. An already scheduled
     // step owns the transition to sleep, including any selection cleanup.
     pub(super) fn wake(&mut self) {
+        self.sync_fade();
         if self.timer.is_stopped() {
             self.sync_timers();
         }
@@ -22,7 +23,31 @@ impl EasyBuild {
             || self.tool.busy()
     }
 
+    // Overlay callbacks return drawing marks only. Rustbbo applies theme
+    // requests from timer callbacks. Poll only while a room picker is active.
+    fn sync_fade(&mut self) {
+        if !self.targeting() {
+            self.fade_timer.stop();
+            self.fade(false);
+        } else if self.fade_timer.is_stopped() {
+            self.fade_timer
+                .every(Duration::from_millis(80), Self::check_pointer);
+        }
+    }
+
+    fn check_pointer(&mut self) {
+        if !self.targeting() {
+            self.sync_fade();
+            return;
+        }
+        self.fade(matches!(
+            Pointer.target(),
+            Target::Tile(_) | Target::Furni(_) | Target::Wall
+        ));
+    }
+
     pub(super) fn sync_timers(&mut self) {
+        self.sync_fade();
         if self.needs_steps() {
             self.expiry.stop();
             if self.timer.is_stopped() {

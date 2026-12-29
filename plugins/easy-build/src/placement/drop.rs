@@ -404,7 +404,20 @@ impl Placement {
         }
     }
 
+    pub fn ambiguous(&self) -> bool {
+        self.ambiguous
+    }
+
+    pub fn reject_id(&mut self, id: i32) {
+        self.already_here.insert(id);
+        self.ambiguous = true;
+    }
+
     pub fn retry(&mut self) {
+        if self.ambiguous {
+            self.ambiguous = false;
+            self.candidate = None;
+        }
         // Never unset 'sent'. A late reply must not cause another drop.
         self.waiting = None;
         self.next_check = Duration::ZERO;

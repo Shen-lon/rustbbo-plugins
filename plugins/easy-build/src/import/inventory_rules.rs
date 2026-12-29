@@ -11,7 +11,7 @@ pub(super) struct Rules {
 }
 
 pub(super) struct Draft {
-    counts: BTreeMap<String, usize>,
+    counts: BTreeMap<String, (usize, String)>,
     chosen: BTreeSet<String>,
     query: String,
     page: usize,
@@ -39,7 +39,10 @@ impl Import {
             .map_or(&self.preset, |part| &part.original);
         let mut counts = BTreeMap::new();
         for f in &preset.furni {
-            *counts.entry(f.class_name.clone()).or_default() += 1;
+            counts
+                .entry(f.class_name.clone())
+                .or_insert_with(|| (0usize, crate::labels::named(&f.class_name)))
+                .0 += 1;
         }
         self.rules.draft = Some(Draft {
             counts,
@@ -62,19 +65,24 @@ impl Import {
         {
             draft.page = 0;
         }
-        let query = draft.query.trim().to_ascii_lowercase();
+        let query = draft.query.trim().to_lowercase();
         let matching: Vec<_> = draft
             .counts
             .iter()
-            .filter(|(name, _)| name.to_ascii_lowercase().contains(&query))
+            .filter(|(code, (_, name))| {
+                query.is_empty()
+                    || code.to_lowercase().contains(&query)
+                    || name.to_lowercase().contains(&query)
+            })
             .collect();
         if matching.is_empty() {
             ui.text("No matching types.").small();
         }
-        for (code, count) in matching.iter().skip(ROWS * draft.page).take(ROWS).copied() {
+        for (code, (count, name)) in matching.iter().skip(ROWS * draft.page).take(ROWS).copied() {
             let mut selected = draft.chosen.contains(code);
             ui.id(code, |ui| {
-                ui.toggle(format!("{code} × {count}"), &mut selected);
+                ui.toggle(format!("{name} × {count}"), &mut selected)
+                    .tip(code);
             });
             if selected {
                 draft.chosen.insert(code.clone());

@@ -125,6 +125,7 @@ impl EasyBuild {
         if picked.is_some() {
             filter.for_copy = false;
         }
+        self.copy_eta = Default::default();
         self.snapshot = Some((info.id, Snapshot::Collected(items, area, filter, picked)));
         Ok(())
     }
@@ -237,7 +238,7 @@ impl EasyBuild {
             )
         } else {
             let file = export::file_name(&self.label, job.room, &Storage.names())?;
-            if !Storage.write_bytes(&file, &self.latest) {
+            if !crate::reader::write_file(&file, &self.latest) {
                 return Err("File could not be saved. Check the 8 MB storage limit. Use Copy JSON now to keep this copy.".into());
             }
             self.last = file;

@@ -285,6 +285,17 @@ impl Pose {
         }
     }
 
+    pub fn leave_in_place(&mut self) {
+        self.entries.clear();
+        self.index = 0;
+        self.change = None;
+        self.helper = None;
+        self.helper_active = false;
+        self.pending = None;
+        self.settle = None;
+        self.preparing = None;
+    }
+
     pub fn restore(&mut self) {
         if self.restoring {
             return;
@@ -367,7 +378,7 @@ impl Pose {
                 if !ready {
                     return Err(format!(
                         "Adjust {} (room ID {}) to tile ({}, {}), rotation {}, height {} and state {} before retrying.",
-                        f.class.code,
+                        crate::labels::name(&f),
                         f.id,
                         target.tile.x,
                         target.tile.y,

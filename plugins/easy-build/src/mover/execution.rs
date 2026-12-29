@@ -139,7 +139,11 @@ impl Mover {
                 Err(why) => {
                     let run = self.run.take().unwrap();
                     self.retain_selection = true;
-                    self.finish_move(format!("Moved {} of {}. {why}", run.done, run.total));
+                    self.finish_move(format!(
+                        "Moved {} of {}. {why}",
+                        run.done - run.skipped,
+                        run.total
+                    ));
                     return;
                 }
             }
@@ -150,7 +154,8 @@ impl Mover {
                 .unwrap()
                 .tick(&self.selected, &self.plan.moves, &self.terrain)
         {
-            let done = self.run.as_ref().unwrap().done;
+            let run = self.run.as_ref().unwrap();
+            let done = run.done - run.skipped;
             self.retain_selection = done < self.plan.moves.len();
             let mut msg = msg;
             if let Some(start) = self.move_started

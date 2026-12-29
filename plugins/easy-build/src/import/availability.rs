@@ -64,6 +64,9 @@ impl Import {
         self.floor.clear();
         self.parking = None;
         self.staging = None;
+        self.accepted_trigger = false;
+        self.accepted_area = false;
+        self.trigger_review = None;
         self.helper = None;
         if self.recipe.floor_only() {
             self.options.stack = None;

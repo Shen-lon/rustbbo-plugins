@@ -551,3 +551,59 @@ fn native_selection_bar_pages_and_edits_only_the_selection() {
             .any(|a| a.contains("move_to(") || a.contains("pick_up("))
     );
 }
+
+#[test]
+fn timed_out_pickup_can_recheck_then_skip_without_resending() {
+    let a = lamp(1, 2, 3, 1.);
+    let b = lamp(2, 3, 3, 0.);
+    let mut c = room(&[a.clone(), b.clone()]);
+    start(&mut c);
+    pick(&mut c, &a);
+    pick(&mut c, &b);
+    c.open(MAIN)
+        .click("nav_pickup")
+        .click("Preview pickup")
+        .click("Confirm pickup");
+    c.wait(Duration::from_secs(10));
+    assert!(c.open(MAIN).shows("Recheck"));
+    assert!(!c.plugin().mover.needs_steps());
+    c.open(MAIN).click("Recheck");
+    c.wait(Duration::from_secs(10));
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("Furniture.pick_up("))
+            .count(),
+        1
+    );
+    c.open(MAIN).click("Skip");
+    c.wait(TICK);
+    assert!(c.did(|| b.pick_up()));
+    c.when(|| Furniture.with_id(b.id), None);
+    c.wait(TICK);
+    assert!(c.open(MAIN).shows("1 confirmed, 1 skipped"));
+}
+
+#[test]
+fn opacity_returns_on_abort_and_can_be_switched_off() {
+    let f = lamp(1, 2, 3, 1.);
+    let mut c = room(std::slice::from_ref(&f));
+    start(&mut c);
+    c.open(MAIN)
+        .click("nav_pickup")
+        .pick("Multi-select", "Area");
+    c.when(|| Pointer.target(), Target::Tile((2, 3).into()));
+    c.wait(Duration::from_millis(100));
+    assert!(c.plugin().dimmed);
+    c.command(":abort");
+    assert!(c.plugin().fade_timer.is_stopped());
+    assert!(!c.plugin().dimmed);
+    c.open(MAIN)
+        .click("Settings")
+        .toggle("Fade windows while picking")
+        .click("Done");
+    c.open(MAIN).pick("Multi-select", "Area");
+    c.wait(Duration::from_millis(100));
+    assert!(!c.plugin().dimmed);
+    assert!(c.plugin().fade_timer.is_stopped());
+}

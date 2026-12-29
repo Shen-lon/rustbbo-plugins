@@ -19,6 +19,7 @@ struct Change {
 
 #[derive(Default)]
 pub(crate) struct Restore {
+    eta: crate::progress::Eta,
     room: Option<i32>,
     targets: Layout,
     changes: Vec<Change>,
@@ -26,6 +27,8 @@ pub(crate) struct Restore {
     inventory: bool,
     reviewed: bool,
     active: bool,
+    paused: bool,
+    skipped: usize,
     done: usize,
     matched: usize,
     stamp: u64,
@@ -43,6 +46,9 @@ fn wall(id: i32) -> FurniId {
 impl Restore {
     pub fn running(&self) -> bool {
         self.active
+    }
+    pub fn paused(&self) -> bool {
+        self.paused
     }
     pub fn visible(&self) -> bool {
         self.room.is_some()
@@ -73,6 +79,9 @@ impl Restore {
         self.reviewed = false;
         self.page = 0;
         self.done = 0;
+        self.paused = false;
+        self.skipped = 0;
+        self.eta = Default::default();
         self.matched = 0;
         self.message.clear();
         self.known.clear();
@@ -157,8 +166,35 @@ impl Restore {
     pub fn view(&mut self, ui: &mut Ui, positions: &Positions) {
         ui.title("Saved wall positions");
         if self.active {
-            crate::progress::Progress::new(self.done, self.changes.len())
-                .show(ui, "Restoring walls");
+            crate::progress::Progress::new(self.done, self.changes.len()).show(
+                ui,
+                "Restoring walls",
+                &mut self.eta,
+                self.paused,
+            );
+            if let Some(item) = self.changes.get(self.done) {
+                ui.text(crate::labels::named(&item.code))
+                    .small()
+                    .tip(&item.code);
+            }
+            if self.paused {
+                match crate::errors::recheck(ui, self.waiting.is_some(), &self.message) {
+                    crate::errors::Action::Wait => {}
+                    crate::errors::Action::Retry => {
+                        self.waiting = self.waiting.map(|_| Clock.open_for());
+                        self.paused = false;
+                    }
+                    crate::errors::Action::Skip => {
+                        self.done += 1;
+                        self.skipped += 1;
+                        self.waiting = None;
+                        self.paused = false;
+                        if self.done == self.changes.len() {
+                            self.finish("Wall pass complete.");
+                        }
+                    }
+                }
+            }
             if ui.button("Stop").clicked() {
                 self.finish("Stopped. Check the last item before retrying.");
             }
@@ -200,7 +236,9 @@ impl Restore {
                             Source::Inventory(_) => "Inventory".into(),
                             Source::Existing(id, _) => format!("Room #{id}"),
                         };
-                        ui.text(format!("{}   {action}", change.code)).bold();
+                        ui.text(format!("{}   {action}", crate::labels::named(&change.code)))
+                            .bold()
+                            .tip(&change.code);
                         ui.text(change.to.label()).small();
                     }
                 });
@@ -225,13 +263,29 @@ impl Restore {
 
     fn finish(&mut self, why: &str) {
         self.active = false;
+        self.paused = false;
         self.reviewed = false;
         self.waiting = None;
-        self.message = format!("{} of {} confirmed. {why}", self.done, self.changes.len());
+        self.message = format!(
+            "{} of {} confirmed. {why}",
+            self.done - self.skipped,
+            self.changes.len()
+        );
     }
     pub fn tick(&mut self, positions: &Positions) {
-        if let Err(why) = self.advance(positions) {
-            self.finish(&why);
+        if !self.paused
+            && let Err(why) = self.advance(positions)
+        {
+            if self.rights().is_err()
+                || (self.waiting.is_none() && self.stamp != positions.revision)
+            {
+                // A revised plan is available through Align existing / Use inventory.
+                self.finish(&why);
+            } else {
+                self.message = why;
+                self.paused = true;
+                crate::EasyBuild::PANEL.open();
+            }
         }
     }
     fn advance(&mut self, positions: &Positions) -> Result<(), String> {

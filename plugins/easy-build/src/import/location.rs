@@ -34,7 +34,9 @@ impl Import {
 
     pub(super) fn pick(&mut self, mode: Picking) {
         self.adjust.release();
-        self.trigger_review = false;
+        self.trigger_review = None;
+        self.accepted_trigger = false;
+        self.accepted_area = false;
         self.picker = mode;
         self.expires = Clock.open_for() + Duration::from_secs(120);
         self.message.clear();
@@ -196,7 +198,7 @@ impl Import {
     pub fn choose(&mut self, target: &Target, under: Option<Tile>) -> bool {
         // The manual stack tile prompt needs the client's normal room click.
         // A confirmed job must not keep the preview's input capture alive.
-        if !self.in_preview() || self.trigger_review {
+        if !self.in_preview() || self.trigger_review.is_some() {
             return false;
         }
         if matches!(target, Target::Window | Target::Wall) {

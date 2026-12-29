@@ -19,6 +19,7 @@ pub(crate) struct Staging {
     conditions: conditions::Conditions,
     next: usize,
     dirty: bool,
+    accepted: bool,
     check_footprints: bool,
 }
 
@@ -32,8 +33,13 @@ impl Staging {
             conditions: Default::default(),
             next: 0,
             dirty: true,
+            accepted: false,
             check_footprints: true,
         }
+    }
+
+    pub fn accept_obstruction(&mut self) {
+        self.accepted = true;
     }
 
     pub fn contains(&self, t: Tile) -> bool {
@@ -126,6 +132,18 @@ impl Staging {
         let first = self.anchor().ok_or("Choose a spot for the triggers.")?;
         if self.cells.len() != self.tiles.len() || !self.height.is_finite() || self.height < 0.0 {
             return Err("Choose distinct empty squares at one floor height.".into());
+        }
+        // A player can accept activation risk for this parking area.
+        // Never accept invalid geometry or use a bystander's ID.
+        if self.accepted {
+            if self
+                .tiles
+                .iter()
+                .any(|&t| Room.floor_height(t) != Some(self.height))
+            {
+                return Err("The trigger area changed. Choose it again.".into());
+            }
+            return Ok(());
         }
         let problem = || {
             format!(

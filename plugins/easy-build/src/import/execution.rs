@@ -60,12 +60,6 @@ impl Import {
         let tile = self.room_tile(code, &info)?;
         self.check_edits(origin)?;
         self.preset.check_outside()?;
-        let floor = self.floor.clone();
-        self.recipe.check_existing_triggers(origin, &floor)?;
-        self.validate_space(&info, &floor)?;
-        if let Some(stage) = &mut self.staging {
-            stage.check(true, &floor)?;
-        }
         let loans = self.cart.permanent_loans();
         if loans > 0 && club.remaining().is_some_and(|n| n < loans) {
             return Err("Not enough Builders' Club capacity. Abort and check again.".into());
@@ -222,6 +216,30 @@ impl Import {
         mover.pickup_originals(job, groups)
     }
 
+    fn check_trigger_area(
+        &mut self,
+        info: &RoomInfo,
+        origin: Tile,
+        floor: &crate::space::Floor,
+    ) -> Result<(), String> {
+        if !self.accepted_trigger {
+            self.recipe
+                .check_existing_triggers(origin, floor)
+                .inspect_err(|_| {
+                    self.trigger_review = Some(crate::restore::Recovery::ExistingTrigger);
+                })?;
+        }
+        if !self.accepted_area {
+            return self.validate_space(info, floor);
+        }
+        let stage = self
+            .staging
+            .as_mut()
+            .ok_or("Choose a spot for the triggers.")?;
+        stage.accept_obstruction();
+        stage.check(true, floor)
+    }
+
     pub(super) fn begin(&mut self, club: &mut Club) -> Result<(), String> {
         if self.rules.recheck || self.cart.forced_missing {
             self.refresh(club);
@@ -242,15 +260,12 @@ impl Import {
         }
         self.check_edits(origin)?;
         self.preset.check_outside()?;
-        self.trigger_review = false;
+        self.trigger_review = None;
         let floor = self.floor.clone();
-        if let Err(why) = self
-            .recipe
-            .check_existing_triggers(origin, &floor)
-            .and_then(|_| self.validate_space(&info, &floor))
-        {
+        if let Err(why) = self.check_trigger_area(&info, origin, &floor) {
             if self.stage == Stage::Ready {
-                self.trigger_review = true;
+                self.trigger_review
+                    .get_or_insert(crate::restore::Recovery::Obstruction);
                 crate::EasyBuild::PANEL.open();
             }
             return Err(why);
@@ -324,15 +339,24 @@ impl Import {
             // any skipped operations must survive the delayed spare drop.
             run.helper = self.helper.clone();
             run.staging = self.staging.take();
+            if !self.accepted_trigger {
+                run.check_triggers_next();
+            }
             self.stage = Stage::Run;
             return;
         }
+        self.eta = Default::default();
         let mut run = Run::new(
             origin,
             self.landing_base(),
             self.helper.clone(),
             self.staging.take(),
         );
+        // Recheck after a delayed drop in Run so the player can resolve
+        // new obstructions without losing an already placed helper.
+        if self.helper.is_some() && !self.accepted_trigger {
+            run.check_triggers_next();
+        }
         run.floor_base = self.base;
         run.condition_source = if self.cart.forced.contains(crate::staging::CONDITION) {
             Source::Owned
@@ -429,12 +453,6 @@ impl Import {
             self.kit.track(&f);
             self.check_edits(self.anchor.unwrap())?;
             self.preset.check_outside()?;
-            let floor = self.floor.clone();
-            self.recipe
-                .check_existing_triggers(self.anchor.unwrap(), &floor)?;
-            if let Some(stage) = &mut self.staging {
-                stage.check(true, &floor)?;
-            }
             self.start_run(self.anchor.unwrap());
         }
         Ok(())

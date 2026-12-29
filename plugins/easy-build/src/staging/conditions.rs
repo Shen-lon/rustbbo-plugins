@@ -108,6 +108,12 @@ impl Staging {
         }
     }
 
+    pub fn skip_condition(&mut self) {
+        if self.conditions.pending.take().is_some() {
+            self.conditions.next += 1;
+        }
+    }
+
     pub fn condition_tile(&self) -> Option<Tile> {
         self.conditions.pending.as_ref().map(|drop| drop.at)
     }

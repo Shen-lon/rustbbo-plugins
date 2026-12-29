@@ -130,7 +130,7 @@ impl Import {
     pub(crate) fn can_nudge(&self, height: bool) -> bool {
         self.in_preview()
             && self.replacement.is_none()
-            && !self.trigger_review
+            && self.trigger_review.is_none()
             && (!height || self.can_lift())
             && (self.anchor.is_some()
                 || self.picker == Picking::Origin && preview::under_pointer().is_some())
@@ -167,7 +167,10 @@ impl Import {
     }
 
     pub(super) fn axes(&self) -> Option<Axes> {
-        if self.stage != Stage::Ready || self.picker != Picking::None || self.trigger_review {
+        if self.stage != Stage::Ready
+            || self.picker != Picking::None
+            || self.trigger_review.is_some()
+        {
             return None;
         }
         // Anchor the handles on an actual item, even with an empty corner.

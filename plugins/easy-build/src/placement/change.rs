@@ -156,7 +156,7 @@ impl StateChange {
     }
 
     // A failed toggle is reported only after the furniture has made it back.
-    // A failed return keeps the task alive for Retry and blocks Skip.
+    // A failed return stays live for Retry or an explicit leave-in-place decision.
     pub fn poll(
         active: &mut Option<Self>,
         now: Duration,

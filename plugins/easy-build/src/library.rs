@@ -6,6 +6,8 @@ pub struct Library {
     pub keep_links: bool,
     files: Option<Vec<String>>,
     pending_delete: Option<String>,
+    rename: Option<Rename>,
+    refreshed: bool,
     query: String,
 }
 
@@ -15,8 +17,96 @@ impl Default for Library {
             keep_links: true,
             files: None,
             pending_delete: None,
+            rename: None,
+            refreshed: false,
             query: String::new(),
         }
+    }
+}
+
+struct Rename {
+    original: String,
+    label: String,
+    error: Option<String>,
+}
+
+fn copy_json(file: &str) -> Result<(), &'static str> {
+    let bytes = crate::reader::read_file(file).ok_or("Save unavailable. Refresh the list.")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "This file is not UTF-8 text.")?;
+    if text.trim().is_empty() {
+        return Err("This save is empty.");
+    }
+    Clipboard.write(text);
+    Ok(())
+}
+
+// On wasm the default slice comparison can exhaust a panel callback
+// on a multi-megabyte file. Compare complete words, then the short tail.
+fn same_bytes(original: &[u8], copy: &[u8]) -> bool {
+    if original.len() != copy.len() {
+        return false;
+    }
+    let (a, end_a) = original.as_chunks::<8>();
+    let (b, end_b) = copy.as_chunks::<8>();
+    end_a == end_b
+        && a.iter()
+            .zip(b)
+            .all(|(&x, &y)| u64::from_ne_bytes(x) == u64::from_ne_bytes(y))
+}
+
+impl Rename {
+    fn new(file: &str) -> Self {
+        Self {
+            original: file.to_owned(),
+            label: file[..file.len() - ".json".len()].to_owned(),
+            error: None,
+        }
+    }
+
+    fn destination(&self) -> Result<String, &'static str> {
+        let label = self.label.trim();
+        let base = if label.to_ascii_lowercase().ends_with(".json") {
+            label[..label.len() - 5].trim_end()
+        } else {
+            label
+        };
+        let name = format!("{}.json", base.replace(' ', "-"));
+        if !plugins::files::is_name(&name) {
+            return Err(
+                "Start with a letter or number. Use A-Z, 0-9, spaces, dots, dashes or underscores.",
+            );
+        }
+        Ok(name)
+    }
+
+    fn apply(&self) -> Result<String, &'static str> {
+        let name = self.destination()?;
+        let current = names();
+        if !current.contains(&self.original) {
+            return Err("Save unavailable. Refresh the list.");
+        }
+        // Some hotels run on case-insensitive file systems. Writing a name
+        // differing only in case and deleting the original could lose both.
+        if name.eq_ignore_ascii_case(&self.original) {
+            return Err("Choose a different name.");
+        }
+        if current.iter().any(|f| f.eq_ignore_ascii_case(&name)) {
+            return Err("That name is taken. Choose another.");
+        }
+        let bytes = crate::reader::read_file(&self.original)
+            .ok_or("Save unavailable. Refresh the list.")?;
+        // Rustbbo has no rename primitive. Verify the replacement byte for
+        // byte before deleting the original, including at the storage limit.
+        if !crate::reader::write_file(&name, &bytes)
+            || crate::reader::read_file(&name).is_none_or(|copy| !same_bytes(&bytes, &copy))
+        {
+            return Err("Could not save the new file. Check storage space. The original is safe.");
+        }
+        Storage.delete(&self.original);
+        if names().contains(&self.original) {
+            return Err("Both copies were kept. Check the Library before trying again.");
+        }
+        Ok(name)
     }
 }
 
@@ -46,6 +136,8 @@ type Choice = Result<(String, Vec<u8>), String>;
 pub enum Action {
     Preview(Choice),
     Deleted(String),
+    Renamed(String, String),
+    Refreshed,
 }
 
 pub fn clipboard() -> Choice {
@@ -60,7 +152,46 @@ impl Library {
     pub fn invalidate(&mut self) {
         self.files = None;
         self.pending_delete = None;
+        self.rename = None;
+        self.refreshed = false;
         self.query.clear();
+    }
+
+    fn rename_view(&mut self, ui: &mut Ui) -> Option<Action> {
+        let edit = self.rename.as_mut()?;
+        ui.title("Rename preset");
+        ui.text(&edit.original).small();
+        if ui
+            .input("Preset name", &mut edit.label)
+            .longest(60)
+            .changed()
+        {
+            edit.error = None;
+        }
+        if let Ok(name) = edit.destination() {
+            ui.text(name).small();
+        }
+        if let Some(message) = &edit.error {
+            ui.text(message).color(Color::rgb(148, 57, 20));
+        }
+        let (mut apply, mut cancel) = (false, false);
+        ui.row(|ui| {
+            apply = ui.button("Rename").clicked();
+            cancel = ui.button("Cancel").clicked();
+        });
+        if apply {
+            match edit.apply() {
+                Ok(new) => {
+                    let old = edit.original.clone();
+                    self.invalidate();
+                    return Some(Action::Renamed(old, new));
+                }
+                Err(reason) => edit.error = Some(reason.into()),
+            }
+        } else if cancel {
+            self.rename = None;
+        }
+        None
     }
 
     fn confirm_delete(&mut self, ui: &mut Ui, file: String) -> Option<Action> {
@@ -100,6 +231,9 @@ impl Library {
     }
 
     pub fn view(&mut self, ui: &mut Ui, latest: &[u8], last: &str) -> Option<Action> {
+        if self.rename.is_some() {
+            return self.rename_view(ui);
+        }
         if let Some(file) = self.pending_delete.clone() {
             return self.confirm_delete(ui, file);
         }
@@ -120,16 +254,28 @@ impl Library {
             }
         });
         let files = self.files.get_or_insert_with(names);
+        let mut refresh = false;
         ui.row(|ui| {
             ui.title(format!("Your saves · {}", files.len()));
-            if ui.link("Refresh list").clicked() {
-                *files = names();
-            }
+            refresh = ui.link("Refresh list").clicked();
         });
-        if files.len() > 5 || !self.query.is_empty() {
-            ui.input("Find a save", &mut self.query)
+        if refresh {
+            let previous = std::mem::replace(files, names());
+            self.query.clear();
+            self.refreshed = previous == *files;
+        }
+        if self.refreshed {
+            ui.text("List up to date. Restart Rustbbo to load files added outside the plugin.")
+                .small();
+        }
+        if (files.len() > 5 || !self.query.is_empty())
+            && ui
+                .input("Find a save", &mut self.query)
                 .placeholder("Search by name")
-                .longest(60);
+                .longest(60)
+                .changed()
+        {
+            self.refreshed = false;
         }
         if files.is_empty() {
             ui.text("No saved files yet.").small();
@@ -138,7 +284,7 @@ impl Library {
             ui.row(|ui| {
                 ui.text("Click a name to preview").small();
                 ui.separator();
-                ui.text("Delete").small();
+                ui.text("Rename · Copy · Delete").small();
                 ui.space(8);
             });
             ui.list(32 * (files.len() as u32).min(6), |ui| {
@@ -158,6 +304,19 @@ impl Library {
                                 .clicked()
                             {
                                 selected = Some(read(name));
+                            }
+                            if ui
+                                .image(image!("rename.png"))
+                                .tip("Rename preset")
+                                .clicked()
+                            {
+                                self.rename = Some(Rename::new(name));
+                            }
+                            if ui.image(image!("copy.png")).tip("Copy JSON").clicked() {
+                                Chat.notice(match copy_json(name) {
+                                    Ok(()) => "Preset JSON copied.",
+                                    Err(message) => message,
+                                });
                             }
                             if ui
                                 .image(image!("remove.png"))
@@ -180,6 +339,24 @@ impl Library {
             .small();
         ui.text("*Applicable if you export and import in the same room.")
             .small();
-        selected.map(Action::Preview)
+        selected
+            .map(Action::Preview)
+            .or_else(|| refresh.then_some(Action::Refreshed))
+    }
+}
+
+#[test]
+fn rename_verification_checks_every_byte_including_the_tail() {
+    for len in 0..=65 {
+        let bytes = vec![0xCC; len];
+        let mut copy = bytes.clone();
+        assert!(same_bytes(&bytes, &copy));
+        for i in 0..len {
+            copy[i] ^= 1;
+            assert!(!same_bytes(&bytes, &copy));
+            copy[i] ^= 1;
+        }
+        copy.push(0);
+        assert!(!same_bytes(&bytes, &copy));
     }
 }

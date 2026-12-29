@@ -16,7 +16,7 @@ impl Recipe {
         p.ads.retain(present);
         p.recolorables.retain(present);
 
-        let (blocked, absent) = self.unavailable_settings(source, missing);
+        let (blocked, absent) = self.unavailable_settings(source, missing, &Default::default());
         let w = &mut p.wired;
         w.variables_map
             .retain(|name, _| !absent.contains(name.as_str()));
@@ -53,11 +53,13 @@ impl Recipe {
         &self,
         source: &'a Preset,
         missing: &BTreeSet<i32>,
+        choices: &super::conflicts::Conflicts,
     ) -> (BTreeSet<i32>, BTreeSet<&'a str>) {
         // A shortened selection could change what an effect or condition
         // does. Leave that box unconfigured instead of rewriting its targets.
         let broken = |row: &Row| {
             missing.contains(&row.wired_id)
+                || choices.skipped.contains(&row.wired_id)
                 || row.variable_ids.iter().any(|id| {
                     crate::subvariables::Reference::parse(id)
                         .and_then(|r| r.local_source())
@@ -84,7 +86,12 @@ impl Recipe {
         let mut absent = BTreeSet::new();
         let mut users = BTreeMap::<&str, Vec<&str>>::new();
         let mut pending = Vec::new();
-        for row in &source.wired.variables {
+        for (i, row) in source.wired.variables.iter().enumerate() {
+            // A reused variable is provided by the room, even if the player
+            // subsequently picks up the unconfigured copy.
+            if choices.reused.contains_key(&i) {
+                continue;
+            }
             if broken(row) {
                 pending.push(row.config.as_str());
             } else if source.furni[self.members[&row.wired_id]].class_name != "wf_var_reference" {
@@ -128,7 +135,7 @@ pub(super) struct Removals {
 
 impl Removals {
     pub(super) fn excludes(&self, op: Op, recipe: &Recipe, p: &Preset) -> bool {
-        if self.missing.is_empty() {
+        if self.missing.is_empty() && self.blocked.is_empty() {
             return false;
         }
         match op {
@@ -149,21 +156,29 @@ impl Run {
         if !self.lost_item() {
             return;
         }
+        self.skipped += std::mem::take(&mut self.removals.pending);
+        self.recheck_dependencies(p, recipe);
         let removed = &mut self.removals;
-        self.skipped += std::mem::take(&mut removed.pending);
-        removed.blocked = recipe.unavailable_settings(p, &removed.missing).0;
+        // Preserve an unrelated error, even if it arrived before the removal.
+        self.paused = removed.previous.take();
+        if let Some(&op) = recipe.steps.get(self.cursor)
+            && removed.excludes(op, recipe, p)
+        {
+            self.conflicts.pending = None;
+            self.paused = None;
+        }
+    }
+
+    pub(super) fn recheck_dependencies(&mut self, p: &Preset, recipe: &Recipe) {
+        let removed = &mut self.removals;
+        removed.blocked = recipe
+            .unavailable_settings(p, &removed.missing, &self.conflicts)
+            .0;
         // A catalog with only missing consumers cannot help this paste.
         removed.skip_refresh = !recipe.steps[self.cursor..].iter().any(|&op| {
             let Op::Save(kind, i) = op else { return false };
             let row = recipe.row(p, kind, i).0;
             !removed.blocked.contains(&row.wired_id) && !row.variable_ids.is_empty()
         });
-        // Preserve an unrelated error, even if it arrived before the removal.
-        self.paused = removed.previous.take();
-        if let Some(&op) = recipe.steps.get(self.cursor)
-            && removed.excludes(op, recipe, p)
-        {
-            self.paused = None;
-        }
     }
 }

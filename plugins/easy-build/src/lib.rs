@@ -15,6 +15,7 @@ mod import;
 #[cfg(test)]
 mod import_tests;
 mod inspect;
+mod labels;
 mod library;
 mod markers;
 mod mover;
@@ -103,12 +104,20 @@ struct EasyBuild {
     step_ms: u16,
     #[default(true)]
     selection_bar: bool,
+    #[default(true)]
+    fade_windows: bool,
+    #[skip]
+    dimmed: bool,
+    #[skip]
+    fade_timer: Timer,
     #[skip]
     advanced: bool,
     #[skip]
     last_advance: Option<Duration>,
     #[skip]
     library: library::Library,
+    #[skip]
+    copy_eta: progress::Eta,
     #[skip]
     tool: building::Tool,
     #[skip]
@@ -359,6 +368,15 @@ impl EasyBuild {
                     self.notice(why);
                 }
             }
+            Some(library::Action::Refreshed) => self.prepared = None,
+            Some(library::Action::Renamed(old, new)) => {
+                if self.last == old {
+                    self.last.clone_from(&new);
+                    self.status.clear();
+                }
+                self.prepared = None;
+                Chat.notice(new);
+            }
             Some(library::Action::Deleted(file)) => {
                 if self.last == file {
                     self.last.clear();
@@ -495,6 +513,8 @@ impl EasyBuild {
         }
         ui.toggle("Selection bar", &mut self.selection_bar)
             .tip("Show your selected furniture above chat on Move, Pick up and Save.");
+        ui.toggle("Fade windows while picking", &mut self.fade_windows)
+            .tip("Dim all windows while the pointer is over the room.");
         ui.title("Move and paste previews");
         if self.ghost_style.controls(ui) {
             self.style_changed();
@@ -938,6 +958,32 @@ impl EasyBuild {
             return;
         }
         self.editor(ui);
+    }
+
+    fn targeting(&self) -> bool {
+        if !self.fade_windows
+            || self.save_request.is_some()
+            || self.job.is_some()
+            || self.snapshot.is_some()
+        {
+            return false;
+        }
+        if self.changing_settings {
+            return self.settings_picker.pick.is_some();
+        }
+        if let Some(job) = &self.importing {
+            return job.targeting();
+        }
+        self.mover.targeting() || (self.tool_active() && self.tool.expires_at().is_some())
+    }
+
+    // Window opacity belongs to a plugin theme layer. At 100 the client
+    // releases this layer, exposing any other theme under it.
+    fn fade(&mut self, dim: bool) {
+        if self.dimmed != dim {
+            Theme.window_opacity(if dim { 65 } else { 100 });
+            self.dimmed = dim;
+        }
     }
 
     fn tool_active(&self) -> bool {

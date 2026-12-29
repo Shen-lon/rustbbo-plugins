@@ -94,9 +94,14 @@ impl Mover {
             ui.title("Moving furniture");
             let progress = crate::progress::Progress::new(run.done, run.total);
             if let Some(message) = run.status() {
-                progress.status(ui, message);
+                progress.status(ui, message, &mut self.eta, true);
             } else {
-                progress.show(ui, "Moved");
+                progress.show(ui, "Moved", &mut self.eta, false);
+                if let Some(step) = self.plan.moves.get(run.done)
+                    && let Some(f) = self.selected.get(&step.id)
+                {
+                    ui.text(crate::labels::name(f)).small().tip(&f.class.code);
+                }
             }
             if let Some(start) = self.move_started
                 && run.done >= 2
@@ -161,6 +166,7 @@ impl Mover {
         match Run::new(self.plan.moves.len(), self.helper.as_ref()) {
             Ok(mut run) => {
                 run.done = self.resume_at;
+                run.skipped = self.skipped_moves.len();
                 self.pending = None;
                 self.run = Some(run);
                 self.message.clear();

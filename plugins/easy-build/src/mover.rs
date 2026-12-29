@@ -35,9 +35,9 @@ use std::collections::BTreeMap;
 
 type Selection = BTreeMap<FurniId, Furni>;
 
-// Picking up or placing a nearby piece can switch a remaining item's state.
-// Only pickup and replacement identity checks may ignore that field.
-pub(crate) fn same_for_pickup(before: &Furni, now: &Furni) -> bool {
+// A nearby move, a timer or WIRED can change state without moving a piece.
+// Move, pickup and replacement still require the same item, owner and pose.
+pub(crate) fn same_except_state(before: &Furni, now: &Furni) -> bool {
     before.id == now.id
         && before.class == now.class
         && before.owner_id == now.owner_id
@@ -148,12 +148,14 @@ pub(crate) struct Mover {
     run: Option<Run>,
     walls: wall_move::Control,
     move_started: Option<Duration>,
+    eta: crate::progress::Eta,
     options: Options,
     stack_default: bool,
     pending: Option<Pending>,
     temporary: Option<Furni>,
     kit: crate::stacker::Kit,
     resume_at: usize,
+    skipped_moves: std::collections::BTreeSet<usize>,
     pickup: Option<(FurniId, Duration)>,
     stopping: bool,
     retain_selection: bool,
@@ -241,6 +243,15 @@ impl Mover {
                 || self.picking_class()
                 || self.edit.height.picking())
     }
+    pub fn targeting(&self) -> bool {
+        matches!(self.pending, Some(Pending::Manual))
+            || (self.capturing()
+                && !self.previewing_pickup()
+                && (!matches!(self.mode, Mode::AreaReady | Mode::Ready)
+                    || self.edit.height.picking()
+                    || self.picking_class()
+                    || self.wants_replace()))
+    }
     pub fn tracking_preview(&self) -> bool {
         self.mode.preview() && !self.running()
     }
@@ -254,7 +265,9 @@ impl Mover {
             return true;
         }
         if self.running() {
-            return !matches!(self.pending, Some(Pending::Manual) if !self.stopping)
+            return !self.walls.paused()
+                && !self.batch.as_ref().is_some_and(|b| b.pause.is_some())
+                && !matches!(self.pending, Some(Pending::Manual) if !self.stopping)
                 && !self
                     .run
                     .as_ref()
@@ -322,6 +335,7 @@ impl Mover {
         self.batch = None;
         self.walls = Default::default();
         self.move_started = None;
+        self.eta = Default::default();
         self.drag_floor = None;
         self.edit = Default::default();
         self.candidates.clear();
@@ -334,6 +348,7 @@ impl Mover {
         self.temporary = None;
         self.kit = Default::default();
         self.resume_at = 0;
+        self.skipped_moves.clear();
         self.pickup = None;
         self.stopping = false;
         self.retain_selection = false;

@@ -93,7 +93,7 @@ impl Mover {
         self.next_ghost = (end < limit).then_some(end);
         for step in &self.plan.moves[start..end] {
             let f = &self.selected[&step.id];
-            let ghost = f
+            let mut ghost = f
                 .class
                 .ghost(step.tile)
                 .direction(step.direction)
@@ -101,6 +101,12 @@ impl Mover {
                 .height(step.height)
                 .paint(paint);
             if let Some((handle, previous)) = self.ghosts.get_mut(&step.id) {
+                if previous.tile == ghost.tile
+                    && previous.direction == ghost.direction
+                    && previous.height == ghost.height
+                {
+                    ghost.state = previous.state;
+                }
                 if *previous != ghost {
                     handle.change(&ghost);
                     *previous = ghost;
@@ -119,12 +125,12 @@ impl Mover {
 
     /// Confirmation and resuming after a helper drop always get a full,
     /// fresh room snapshot, even when the preview needed fewer items.
-    pub(super) fn snapshot(&self) -> Result<Plan, String> {
+    pub(super) fn snapshot(&mut self) -> Result<Plan, String> {
         let info = self.checked_room()?;
         self.plan_from(&info, &Furniture.all())
     }
 
-    pub(super) fn preview_snapshot(&self) -> Result<Plan, String> {
+    pub(super) fn preview_snapshot(&mut self) -> Result<Plan, String> {
         if self.selected.len() > PAINT_LIMIT / 2
             || !self.offset.stack
             || plan::needs_bare_floor(&self.selected)
@@ -144,7 +150,7 @@ impl Mover {
         self.plan_from(&info, &items)
     }
 
-    pub(super) fn validate_items(&self, all: &[Furni]) -> Result<(), String> {
+    pub(super) fn validate_items(&mut self, all: &[Furni]) -> Result<(), String> {
         let helper = self.helper.as_ref().filter(|_| self.offset.stack);
         // Keep only the IDs needed for verification, even in a full room.
         let live: BTreeMap<_, _> = all
@@ -167,11 +173,10 @@ impl Mover {
                 now.tile != Some(step.tile)
                     || !same_level(now.height, step.height)
                     || now.direction != step.direction
-                    || now.state != before.state
                     || now.owner_id != before.owner_id
                     || now.class.code != before.class.code
             } else {
-                now != before
+                !same_except_state(before, now)
             }
         }) {
             return Err("The selection changed. Select those items again.".into());
@@ -179,10 +184,15 @@ impl Mover {
         if helper.is_some_and(|f| live.get(&f.id).copied() != Some(f)) {
             return Err("The stack tile moved. Choose it again.".into());
         }
+        // Keep the latest observed state for the next new pose. Updating
+        // this snapshot never changes a ghost that is already in place.
+        for (id, item) in &mut self.selected {
+            item.state = live[id].state;
+        }
         Ok(())
     }
 
-    fn plan_from(&self, info: &RoomInfo, all: &[Furni]) -> Result<Plan, String> {
+    fn plan_from(&mut self, info: &RoomInfo, all: &[Furni]) -> Result<Plan, String> {
         self.validate_items(all)?;
         let helper = self.helper.as_ref().filter(|_| self.offset.stack);
         plan::build(
@@ -225,7 +235,10 @@ impl Mover {
                     }
                     self.drag_floor = Some(floor);
                 }
-                self.plan_from(&info, self.drag_floor.as_deref().unwrap())
+                let floor = self.drag_floor.take().unwrap();
+                let result = self.plan_from(&info, &floor);
+                self.drag_floor = Some(floor);
+                result
             })
         } else {
             self.preview_snapshot()

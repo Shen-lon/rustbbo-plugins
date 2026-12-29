@@ -48,6 +48,8 @@ struct Run {
     group: WallMovement,
     done: usize,
     sent: Option<Duration>,
+    pause: Option<String>,
+    skipped: usize,
 }
 #[derive(Default)]
 pub(super) struct Control {
@@ -56,6 +58,9 @@ pub(super) struct Control {
     run: Option<Run>,
 }
 impl Control {
+    pub(super) fn paused(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.pause.is_some())
+    }
     pub(super) fn running(&self) -> bool {
         self.run.is_some()
     }
@@ -190,16 +195,43 @@ impl Mover {
             group,
             done: 0,
             sent: None,
+            pause: None,
+            skipped: 0,
         });
         Ok(())
     }
 
     pub(super) fn wall_progress(&mut self, ui: &mut Ui) -> bool {
-        let Some(run) = &self.walls.run else {
+        let Some(run) = &mut self.walls.run else {
             return false;
         };
         ui.title("Moving wall items");
-        crate::progress::Progress::new(run.done, run.group.changes.len()).show(ui, "Moved");
+        crate::progress::Progress::new(run.done, run.group.changes.len()).show(
+            ui,
+            "Moved",
+            &mut self.eta,
+            run.pause.is_some(),
+        );
+        if let Some(item) = run.group.changes.get(run.done)
+            && let Some(f) = self.selected.get(&item.id)
+        {
+            ui.text(crate::labels::name(f)).small();
+        }
+        if let Some(reason) = &run.pause {
+            match crate::errors::recheck(ui, run.sent.is_some(), reason) {
+                crate::errors::Action::Wait => {}
+                crate::errors::Action::Retry => {
+                    run.sent = run.sent.map(|_| Clock.open_for());
+                    run.pause = None;
+                }
+                crate::errors::Action::Skip => {
+                    run.sent = None;
+                    run.done += 1;
+                    run.skipped += 1;
+                    run.pause = None;
+                }
+            }
+        }
         if ui.button("Stop").clicked() {
             self.cancel();
         }
@@ -210,6 +242,17 @@ impl Mover {
         let Some(mut run) = self.walls.run.take() else {
             return false;
         };
+        if Room
+            .info()
+            .is_none_or(|r| r.id != run.group.room || !r.can_build())
+        {
+            self.message = "Room or building rights changed.".into();
+            return true;
+        }
+        if run.pause.is_some() {
+            self.walls.run = Some(run);
+            return true;
+        }
         let now = Clock.open_for();
         if let Some(sent) = run.sent {
             let change = &run.group.changes[run.done];
@@ -217,23 +260,33 @@ impl Mover {
                 if now.saturating_sub(sent) >= Duration::from_secs(8) {
                     self.message =
                         format!("No confirmation for #{}. Check the wall.", change.id.number);
-                    Chat.notice(&self.message);
-                } else {
-                    self.walls.run = Some(run);
+                    run.pause = Some(self.message.clone());
+                    crate::EasyBuild::PANEL.open();
                 }
+                self.walls.run = Some(run);
                 return true;
             }
             run.sent = None;
             run.done += 1;
-            if run.done == run.group.changes.len() {
-                self.walls = Control::default();
-                self.message = "Wall move complete.".into();
-                return true;
-            }
+        }
+        if run.done == run.group.changes.len() {
+            self.walls = Control::default();
+            self.message = if run.skipped == 0 {
+                "Wall move complete.".into()
+            } else {
+                format!(
+                    "{} confirmed, {} skipped.",
+                    run.done - run.skipped,
+                    run.skipped
+                )
+            };
+            return true;
         }
         if let Err(why) = run.group.check(positions, false, run.done) {
-            self.message = why;
-            Chat.notice(&self.message);
+            self.message = why.clone();
+            run.pause = Some(why);
+            self.walls.run = Some(run);
+            crate::EasyBuild::PANEL.open();
             return true;
         }
         let change = &run.group.changes[run.done];

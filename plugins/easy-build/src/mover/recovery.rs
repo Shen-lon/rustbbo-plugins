@@ -13,6 +13,9 @@ impl Mover {
         let mut pending = Selection::new();
         let mut next = run.done;
         for (index, step) in self.plan.moves.iter().enumerate() {
+            if self.skipped_moves.contains(&index) {
+                continue;
+            }
             let before = &self.selected[&step.id];
             let f = *live
                 .get(&step.id)
@@ -24,7 +27,6 @@ impl Mover {
                 if f.tile != Some(step.tile)
                     || f.direction != step.direction
                     || !same_level(f.height, step.height)
-                    || (index < run.done && f.state != before.state)
                 {
                     return Err(format!(
                         "Check item {} at ({}, {}), Z {:.2}. Its move won't be repeated.",
@@ -33,7 +35,7 @@ impl Mover {
                 }
                 next = index + 1;
             } else {
-                if f != before {
+                if !same_except_state(before, f) {
                     return Err(format!(
                         "Item {} changed. Restore it or stop and review.",
                         step.id
@@ -69,30 +71,51 @@ impl Mover {
             return false;
         }
         ui.title("Move paused");
-        crate::progress::Progress::new(run.done, run.total).show(ui, "Moved");
+        crate::progress::Progress::new(run.done, run.total).show(ui, "Moved", &mut self.eta, true);
         ui.text(reason).color(Color::rgb(148, 57, 20));
         if let Some(step) = self.plan.moves.get(run.done) {
             ui.text(format!(
                 "{}  ·  ({}, {})  ·  Z {:.2}",
-                self.selected[&step.id].class.code, step.tile.x, step.tile.y, step.height
+                crate::labels::name(&self.selected[&step.id]),
+                step.tile.x,
+                step.tile.y,
+                step.height
             ))
             .small();
+        }
+        if run.restoring {
+            ui.text("You may need to return the furniture or stack tile yourself.")
+                .small();
+            let run = self.run.as_mut().unwrap();
+            ui.row(|ui| {
+                if ui.button("Retry").clicked() {
+                    run.resume();
+                } else if ui.button("Leave in place").clicked() {
+                    run.leave_helper();
+                }
+            });
+            return true;
         }
         if run.sent() {
             ui.text("Waiting for the room. Recheck only reads the item.")
                 .small();
         }
-        let (mut resume, mut stop) = (false, false);
+        let (mut resume, mut stop, mut skip) = (false, false, false);
         ui.row(|ui| {
             resume = ui
                 .button(if run.sent() { "Recheck" } else { "Resume" })
                 .clicked();
+            skip = run.done < run.total && ui.button("Skip").clicked();
             stop = ui.button("Stop moving").clicked();
         });
         if stop {
             self.cancel();
-        } else if resume {
-            let result = self.check_resume(run);
+        } else if resume || skip {
+            if skip {
+                self.skipped_moves.insert(run.done);
+                self.run.as_mut().unwrap().skip();
+            }
+            let result = self.check_resume(self.run.as_ref().unwrap());
             let run = self.run.as_mut().unwrap();
             match result {
                 Ok(()) => run.resume(),

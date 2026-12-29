@@ -113,6 +113,7 @@ fn replace_finds_a_new_bc_water_patch_even_without_an_added_event() {
         c.open(panel).story();
         c.wait(tick);
     }
+    c.open(panel).click("Advanced information");
     assert!(
         c.open(panel).shows("1 from BC, 0 from inventory"),
         "{}",
@@ -303,6 +304,7 @@ fn replace_blocks(confirm_in_time: bool) {
         c.open(p).story();
         c.wait(tick);
     }
+    c.open(p).click("Advanced information");
     assert!(
         c.open(p).shows("4 from BC, 0 from inventory"),
         "{}",

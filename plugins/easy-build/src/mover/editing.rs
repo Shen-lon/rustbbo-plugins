@@ -64,7 +64,7 @@ impl Replacement {
         if self.picked_early.contains(&f.id) {
             now.is_none()
         } else {
-            now.is_some_and(|item| same_for_pickup(f, item))
+            now.is_some_and(|item| same_except_state(f, item))
         }
     }
 

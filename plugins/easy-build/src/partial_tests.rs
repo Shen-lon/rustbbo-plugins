@@ -24,6 +24,7 @@ fn partial_paste_keeps_offsets_and_duplicates_with_one_click() {
     let mut c = room(save, &["lamp"]);
     c.when(|| Room.height((5, 4)), Some(0.0));
     preview_available(&mut c);
+    c.open(EasyBuild::PANEL).click("Advanced information");
     let story = c.open(EasyBuild::PANEL).story();
     assert!(
         story.contains("Skipping 2 missing items") && story.contains("3 × 1 tiles, 1 item"),
@@ -76,6 +77,7 @@ fn changing_sources_checks_the_full_save_again_after_a_partial_preview() {
     c.open(EasyBuild::PANEL)
         .pick("Furniture source", "Prefer inventory");
     c.wait(Duration::from_secs(3));
+    c.open(EasyBuild::PANEL).click("Advanced information");
     let story = c.open(EasyBuild::PANEL).story();
     assert!(
         story.contains("2 items") && !story.contains("Skipping"),
@@ -111,6 +113,7 @@ fn missing_spare_is_not_counted_as_a_layout_item_or_a_persistent_setting() {
     c.open(EasyBuild::PANEL)
         .pick("Furniture source", "Prefer inventory");
     c.wait(Duration::from_secs(3));
+    c.open(EasyBuild::PANEL).click("Advanced information");
     let restored = c.open(EasyBuild::PANEL).story();
     assert!(
         restored.contains("includes stack tile") && !restored.contains("No spare"),

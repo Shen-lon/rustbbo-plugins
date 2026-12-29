@@ -300,12 +300,14 @@ fn library_reuses_the_filtered_preview_without_changing_the_save_or_preference()
     assert_eq!(Storage.read_bytes("switch.json"), Some(bytes));
     c.enter_room("Source room");
     c.room_is_mine();
+    c.when(|| Furniture.class_named("wf_act_toggle_state"), None);
     c.when(|| Furniture.with_id(55.into()), Some(item(55, "lamp", 7)));
     c.open(panel)
         .tab("Presets")
         .click("nav_library")
         .click("switch.json");
     c.wait(Duration::from_secs(3));
+    c.open(panel).click("Advanced information");
     let story = c.open(panel).story();
     assert!(
         story.contains("Keeping 1 outside link in this room."),
@@ -337,6 +339,7 @@ fn import_rechecks_outside_links_before_dropping_and_again_before_saving() {
         }
         let mut c = Client::with(EasyBuild::default());
         c.room_is_mine();
+        c.when(|| Furniture.class_named("wf_act_toggle_state"), None);
         c.when(|| Wired.can_edit(), true);
         c.when(|| Camera.zoom(), Zoom::Normal);
         c.when(|| Camera.is_mirrored(), false);

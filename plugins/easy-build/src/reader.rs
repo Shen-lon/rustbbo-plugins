@@ -21,6 +21,25 @@ pub fn read_file(name: &str) -> Option<Vec<u8>> {
     bytes.map(serde_bytes::ByteBuf::into_vec)
 }
 
+/// Same wire format as Storage.write_bytes. Encode the entire slice at
+/// once so a large rename can also read the new file back for verification.
+pub fn write_file(name: &str, data: &[u8]) -> bool {
+    let storage = plugins::api::Area::Storage;
+    let Some(method) = storage
+        .entries()
+        .iter()
+        .position(|m| m.name == "write_bytes" && m.permission.is_none())
+    else {
+        return false;
+    };
+    plugins::guest::request::<plugins::permission::gates::Free, _, _>(&(
+        storage,
+        method as u32,
+        name,
+        serde_bytes::Bytes::new(data),
+    ))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
     Room,
@@ -56,8 +75,8 @@ impl Reader {
         r.require(b'{')?;
         Ok(r)
     }
-    pub fn fraction(&self) -> f32 {
-        self.at as f32 / self.bytes.len() as f32
+    pub fn progress(&self) -> crate::progress::Progress {
+        crate::progress::Progress::new(self.at, self.bytes.len())
     }
 
     pub fn into_bytes(self) -> Vec<u8> {

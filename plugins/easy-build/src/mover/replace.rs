@@ -6,6 +6,7 @@ use plugins::ui::SlotTouch;
 struct Piece {
     id: FurniId,
     code: String,
+    name: String,
     tile: Tile,
     height: f32,
     color: Option<Color>,
@@ -24,6 +25,7 @@ impl Piece {
         Ok(Self {
             id: f.id,
             code: f.class.code.clone(),
+            name: crate::labels::name(f).to_owned(),
             tile,
             height: f.height,
             color: f.color(),
@@ -263,7 +265,7 @@ impl Draft {
                     }
                     let tip = format!(
                         "{}   X {:+}  Y {:+}  Z {:+.2}   Rot {}   State {}{}   Right-click to remove",
-                        p.code,
+                        p.name,
                         dx,
                         dy,
                         p.height - z,
@@ -507,7 +509,9 @@ impl Mover {
             }
         });
         if !d.source.is_empty() {
-            ui.text(&d.source).small();
+            ui.text(crate::labels::named(&d.source))
+                .small()
+                .tip(&d.source);
         } else if d.whole {
             ui.text("Pick a type for whole-room replacement.").small();
         }
@@ -633,7 +637,7 @@ impl Mover {
             y: i32::MAX,
         };
         for f in &originals {
-            if live.get(&f.id).is_none_or(|now| !same_for_pickup(f, now)) {
+            if live.get(&f.id).is_none_or(|now| !same_except_state(f, now)) {
                 return Err("The originals changed. Select them again.".into());
             }
             let tile = f.tile.ok_or("Choose floor furniture.")?;
@@ -641,7 +645,7 @@ impl Mover {
                 // The original always occupies the anchor. An offset piece
                 // can still fit on bare floor beside it, checked in the preview.
                 if piece.tile == anchor && placement::floor_first(&piece.code) {
-                    return Err(Replacement::floor_error(&piece.code, tile));
+                    return Err(Replacement::floor_error(&piece.name, tile));
                 }
                 let x = tile.x + piece.tile.x - anchor.x;
                 let y = tile.y + piece.tile.y - anchor.y;

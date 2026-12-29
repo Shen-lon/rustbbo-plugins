@@ -70,13 +70,7 @@ fn ordinary(code: &str) -> bool {
         && preset::Kind::from_code(code).is_none()
         && placement::stack_size(code).is_none()
 }
-fn name(f: &Furni) -> &str {
-    if f.class.name.is_empty() {
-        &f.class.code
-    } else {
-        &f.class.name
-    }
-}
+use crate::labels::name;
 impl Tool {
     pub(crate) fn disarm(&mut self) {
         self.sample = Sample::None;

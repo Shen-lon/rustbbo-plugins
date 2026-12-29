@@ -643,7 +643,8 @@ fn foreign_item_on_trigger_tile_pauses_release_without_repeating_the_saves() {
     stack(&mut c, &parked);
     c.happens(FurniRemoved { furni: extra });
     assert!(c.is_open(EasyBuild::PANEL));
-    assert!(c.open(EasyBuild::PANEL).shows("Trigger move failed"));
+    assert!(c.open(EasyBuild::PANEL).shows("Trigger area blocked"));
+    assert!(c.open(EasyBuild::PANEL).shows("Continue anyway"));
     c.open(EasyBuild::PANEL).click("Retry");
     c.wait(TICK);
     assert_eq!(moves(&c), 1);
@@ -726,6 +727,7 @@ fn spare_uses_another_part_of_the_room_when_the_trigger_neighbours_are_busy() {
         c.when(|| Room.height(tile), Some(1.));
     }
     assert!(c.click_tile(PARK).is_cancelled());
+    c.open(EasyBuild::PANEL).click("Advanced information");
     let story = c.open(EasyBuild::PANEL).story();
     assert!(
         story.contains("Triggers at (1, 1)")
@@ -754,6 +756,7 @@ fn tight_trigger_spot_keeps_the_triggers_and_asks_for_a_separate_spare_spot() {
     }
     assert!(c.click_tile(PARK).is_cancelled());
     let panel = EasyBuild::PANEL;
+    c.open(panel).click("Advanced information");
     assert!(c.open(panel).shows("Triggers at (1, 1)"));
     c.open(panel).click("Paste here");
     c.wait(TICK);
@@ -820,6 +823,7 @@ fn spare_and_triggers_share_one_selection_and_recheck_footprints() {
         .click("Done");
     choose_empty_area(&mut c);
     assert!(c.click_tile((2, 2)).is_cancelled());
+    c.open(EasyBuild::PANEL).click("Advanced information");
     let panel = c.open(EasyBuild::PANEL).story();
     assert!(
         panel.contains("Stack tile at (3, 2)") && panel.contains("Paste here"),
@@ -890,4 +894,93 @@ fn failed_trigger_drop_opens_a_review_and_cannot_repeat_the_drop() {
         1
     );
     assert_eq!(moves(&c), 0);
+}
+
+#[test]
+fn accepting_existing_trigger_risk_keeps_the_foreign_item_untouched() {
+    let mut c = room(
+        json!({"furni":[{"id":7,"className":CALL,"location":{"x":0,"y":0}}],
+        "wired":{"effects":[{"wiredId":7}]}}),
+        &[CALL],
+    );
+    load(&mut c);
+    c.when(|| Room.height(ORIGIN), Some(0.0));
+    c.click_tile(ORIGIN);
+    c.wait(TICK);
+    c.when(
+        || Furniture.all(),
+        vec![Furni {
+            id: 9123.into(),
+            tile: Some(ORIGIN.into()),
+            class: owned(-5, TIMER).class,
+            ..Default::default()
+        }],
+    );
+    let p = EasyBuild::PANEL;
+    c.open(p).click("Paste here");
+    assert!(c.open(p).shows("Continuing may activate"));
+    c.open(p).click("Continue anyway");
+    c.wait(TICK);
+    assert_eq!(moves(&c), 0);
+    assert!(!c.open(p).shows("Trigger area blocked"));
+    assert_eq!(
+        c.done().iter().filter(|s| s.contains("place_at")).count(),
+        1
+    );
+}
+
+#[test]
+fn unconfirmed_trigger_requires_explicit_skip_and_never_uses_an_unknown_id() {
+    let mut c = room(
+        json!({"furni":[{"id":13,"className":CLICK,"location":{"x":0,"y":0}}]}),
+        &[CLICK],
+    );
+    choose_empty_area(&mut c);
+    assert!(c.click_tile(PARK).is_cancelled());
+    c.open(EasyBuild::PANEL).click("Paste here");
+    c.open(EasyBuild::PANEL).toggle("Always skip errors");
+    c.close(EasyBuild::PANEL);
+    c.wait(Duration::from_secs(30));
+    assert!(c.is_open(EasyBuild::PANEL));
+    let p = EasyBuild::PANEL;
+    assert!(c.open(p).shows("A late trigger may stay parked"));
+    c.open(p).click("Skip");
+    c.wait(Duration::from_secs(3));
+    assert_eq!(moves(&c), 0);
+    assert_eq!(
+        c.done().iter().filter(|s| s.contains("place_at")).count(),
+        1
+    );
+    assert!(!c.open(p).shows("Paste paused"));
+}
+
+#[test]
+fn explicit_consent_releases_parked_triggers_without_a_condition_or_a_foreign_pickup() {
+    let (mut c, mut parked) = awaiting_last_save();
+    c.open(EasyBuild::PANEL).toggle("Always skip errors");
+    let extra = Furni {
+        id: 5566.into(),
+        tile: Some(PARK.into()),
+        class: owned(-5, "lamp").class,
+        height: 1.3,
+        ..Default::default()
+    };
+    parked.push(extra.clone());
+    stack(&mut c, &parked);
+    c.happens(FurniAdded {
+        furni: extra.clone(),
+    });
+    success(&mut c);
+    assert_eq!(moves(&c), 0);
+    let panel = c.open(EasyBuild::PANEL).story();
+    assert!(panel.contains("Retry"), "{panel}");
+    assert!(!panel.contains("button \"Skip\""), "{panel}");
+
+    c.open(EasyBuild::PANEL).click("Continue anyway");
+    c.wait(TICK);
+    assert_eq!(moves(&c), 1);
+    assert!(!c.did(|| extra.pick_up()));
+    for update in ["UpdateAction", "UpdateTrigger"] {
+        assert_eq!(c.done().iter().filter(|s| s.contains(update)).count(), 1);
+    }
 }

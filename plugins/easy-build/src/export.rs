@@ -279,6 +279,21 @@ impl Export {
         format!("{} WIRED configuration{suffix} skipped.", self.skipped)
     }
 
+    pub fn missing_catalog(&self) -> bool {
+        self.paused.is_some()
+            && self.sent.is_some()
+            && !self.got_variables
+            && self.layout.next().is_some()
+    }
+
+    pub fn omit_settings(&mut self) {
+        if self.missing_catalog() {
+            self.retry();
+            self.awaiting_choice = true;
+            self.without_settings(true);
+        }
+    }
+
     pub fn can_skip(&self) -> bool {
         self.paused.is_some()
             && self.got_variables

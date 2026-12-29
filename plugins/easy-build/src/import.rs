@@ -85,12 +85,15 @@ pub(crate) struct Import {
     file: String,
     stage: Stage,
     message: String,
-    trigger_review: bool,
+    trigger_review: Option<crate::restore::Recovery>,
+    accepted_trigger: bool,
+    accepted_area: bool,
     pub room_style: crate::floorplan::RoomStyle,
     door: crate::floorplan::DoorEditor,
     whole: whole::Whole,
     floor_wait: Option<Duration>,
     reader: Option<Reader>,
+    eta: crate::progress::Eta,
     validated: Option<Vec<u8>>,
     reusing: bool,
     repeat: bool,
@@ -129,6 +132,8 @@ pub(crate) struct Import {
     originals_hidden: bool,
     flat_ghosts: bool,
     show_options: bool,
+    show_info: bool,
+    missing_page: usize,
     show_heights: bool,
     checked: i32,
     base: f32,
@@ -181,12 +186,15 @@ impl Import {
                 Stage::Reading
             },
             message: String::new(),
-            trigger_review: false,
+            trigger_review: None,
+            accepted_trigger: false,
+            accepted_area: false,
             room_style: Default::default(),
             door: Default::default(),
             whole: Default::default(),
             floor_wait: None,
             reader,
+            eta: Default::default(),
             validated,
             reusing,
             repeat: false,
@@ -225,6 +233,8 @@ impl Import {
             originals_hidden: false,
             flat_ghosts: false,
             show_options: false,
+            show_info: false,
+            missing_page: 0,
             show_heights: false,
             checked: 0,
             base: f32::INFINITY,
@@ -337,6 +347,14 @@ impl Import {
         self.preset.floorplan.is_some() && !self.whole.custom_position
     }
 
+    pub fn targeting(&self) -> bool {
+        (self.stage == Stage::Drop && self.dropping.is_none())
+            || (self.in_preview()
+                && self.trigger_review.is_none()
+                && self.rules.draft.is_none()
+                && (self.picker != Picking::None || self.adjust.active().is_some()))
+    }
+
     pub fn in_preview(&self) -> bool {
         self.rules.draft.is_none()
             && !self.using_saved_position()
@@ -360,7 +378,10 @@ impl Import {
     }
 
     pub fn needs_steps(&self) -> bool {
-        if self.wall_restore.running() || self.floor_wait.is_some() {
+        if self.wall_restore.running() {
+            return !self.wall_restore.paused();
+        }
+        if self.floor_wait.is_some() {
             return true;
         }
         match self.stage {
@@ -541,6 +562,15 @@ impl Import {
                     self.message = why;
                 }
                 Stage::Run => {
+                    let why = self.run.as_ref().map_or_else(
+                        || why.clone(),
+                        |run| {
+                            crate::labels::describe(
+                                &why,
+                                run.active_code(&self.recipe, &self.preset),
+                            )
+                        },
+                    );
                     if let Some(run) = &mut self.run {
                         run.paused = Some(why.clone());
                         if run.review(&self.recipe, &self.preset).is_some() {
@@ -549,6 +579,7 @@ impl Import {
                             return;
                         }
                     }
+                    let why = crate::errors::notice(&why);
                     if self.replacement.is_some() {
                         Chat.notice(format!("Replace paused. {why}"));
                     } else {

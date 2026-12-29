@@ -6,6 +6,7 @@ use serde_json::json;
 fn selected_tile_matches_size_and_returns_to_its_original_height_without_pickup() {
     let mut c = Client::with(EasyBuild::default());
     c.room_is_mine();
+    c.when(|| Furniture.class_named("lamp"), None);
     c.when(|| Camera.zoom(), Zoom::Normal);
     c.when(|| Camera.is_mirrored(), false);
     c.when(|| Wired.can_edit(), true);

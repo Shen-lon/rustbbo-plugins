@@ -13,14 +13,34 @@ pub(in crate::mover) struct Batch {
     items: Vec<Furni>,
     replacements: Option<BTreeMap<FurniId, Vec<Furni>>>,
     done: usize,
+    skipped: usize,
+    pub(in crate::mover) pause: Option<String>,
     waiting: Option<Duration>,
 }
 impl Batch {
+    fn may_recover(&self) -> bool {
+        let Some(item) = self.items.get(self.done) else {
+            return false;
+        };
+        let Some(actor) = Me.about() else {
+            return false;
+        };
+        Room.info().is_some_and(|room| {
+            room.id == self.room
+                && room.can_build()
+                && self.action.check_item(&room, actor.id, item).is_ok()
+                && (matches!(self.action, Action::Pickup) || Wired.can_edit())
+        })
+    }
+
     fn advance(&mut self) -> Result<bool, String> {
         let info = Room
             .info()
             .filter(|r| r.id == self.room && r.can_build())
             .ok_or("Room or building rights changed.")?;
+        if self.done == self.items.len() {
+            return Ok(true);
+        }
         let original = &self.items[self.done];
         let current = original.now();
         let now = Clock.open_for();
@@ -39,7 +59,8 @@ impl Batch {
                 if now.saturating_sub(sent) >= Duration::from_secs(8) {
                     return Err(format!(
                         "No confirmation for {} #{}. Check it in the room.",
-                        original.class.code, original.id.number
+                        crate::labels::name(original),
+                        original.id.number
                     ));
                 }
                 return Ok(false);
@@ -54,7 +75,7 @@ impl Batch {
         }
         let f = current
             .filter(|f| match self.action {
-                Action::Pickup => same_for_pickup(original, f),
+                Action::Pickup => same_except_state(original, f),
                 Action::Set(..) => f == original,
             })
             .ok_or("A selected item changed. Select again.")?;
@@ -67,9 +88,11 @@ impl Batch {
                 .get(&original.id)
                 .ok_or("Replacement could not be verified.")?;
             if pieces.is_empty()
-                || pieces
-                    .iter()
-                    .any(|piece| piece.now().is_none_or(|now| !same_for_pickup(piece, &now)))
+                || pieces.iter().any(|piece| {
+                    piece
+                        .now()
+                        .is_none_or(|now| !same_except_state(piece, &now))
+                })
             {
                 return Err(format!(
                     "Replacement changed. Kept original #{}.",
@@ -171,7 +194,8 @@ impl Replacement {
                 // Retry observes the original again. It never repeats a pickup.
                 return Err(format!(
                     "Pickup of {} #{} was not confirmed. Check the original before retrying.",
-                    original.class.code, id.number
+                    crate::labels::name(original),
+                    id.number
                 ));
             }
             return Ok(false);
@@ -253,18 +277,34 @@ impl Mover {
             action,
             replacements,
             done: 0,
+            skipped: 0,
+            pause: None,
             waiting: None,
         });
     }
     pub(in crate::mover) fn batch_tick(&mut self) {
         let Some(batch) = &mut self.batch else { return };
+        if batch.pause.is_some() {
+            return;
+        }
         let message = match batch.advance() {
             Ok(false) => return,
+            Ok(true) if batch.skipped != 0 => format!(
+                "{} confirmed, {} skipped.",
+                batch.done - batch.skipped,
+                batch.skipped
+            ),
             Ok(true) if batch.replacements.is_some() => format!(
                 "Replaced and picked up {}.",
                 crate::count(batch.done, "original")
             ),
             Ok(true) => format!("Done. {} confirmed.", batch.done),
+            Err(why) if batch.may_recover() => {
+                self.message = why.clone();
+                batch.pause = Some(why);
+                crate::EasyBuild::PANEL.open();
+                return;
+            }
             Err(why) => format!(
                 "Stopped after {} of {}. {why}",
                 batch.done,
@@ -280,7 +320,7 @@ impl Mover {
         self.message = message;
     }
     pub(in crate::mover) fn batch_progress(&mut self, ui: &mut Ui) -> bool {
-        let Some(batch) = &self.batch else {
+        let Some(batch) = &mut self.batch else {
             return false;
         };
         crate::progress::Progress::new(batch.done, batch.items.len()).show(
@@ -291,7 +331,29 @@ impl Mover {
                 Action::Set("@state", _) => "Setting state",
                 Action::Set(_, _) => "Setting altitude",
             },
+            &mut self.eta,
+            batch.pause.is_some(),
         );
+        if let Some(item) = batch.items.get(batch.done) {
+            ui.text(crate::labels::name(item))
+                .small()
+                .tip(&item.class.code);
+        }
+        if let Some(reason) = &batch.pause {
+            match crate::errors::recheck(ui, batch.waiting.is_some(), reason) {
+                crate::errors::Action::Wait => {}
+                crate::errors::Action::Retry => {
+                    batch.waiting = batch.waiting.map(|_| Clock.open_for());
+                    batch.pause = None;
+                }
+                crate::errors::Action::Skip => {
+                    batch.skipped += 1;
+                    batch.done += 1;
+                    batch.waiting = None;
+                    batch.pause = None;
+                }
+            }
+        }
         if ui.button("Stop").clicked() {
             self.cancel();
         }

@@ -4,7 +4,7 @@ use super::*;
 use crate::subvariables::Reference;
 
 impl Catalog {
-    fn parent(
+    pub(super) fn parent(
         &self,
         name: &str,
         expected: Option<&str>,

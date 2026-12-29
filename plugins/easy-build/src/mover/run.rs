@@ -8,10 +8,12 @@ pub(super) struct Run {
     pub total: usize,
     pub stop: bool,
     helper: Option<Helper>,
-    waiting: Option<Duration>,
+    // Deadline and the real state at dispatch, independent of the frozen ghost.
+    waiting: Option<(Duration, i32)>,
     settling: Option<Duration>,
     state: Option<placement::StateChange>,
-    restoring: bool,
+    pub(super) restoring: bool,
+    pub(super) skipped: usize,
     multiple_spares: bool,
     error: Option<String>,
     pub(super) pause: Option<String>,
@@ -43,6 +45,7 @@ impl Run {
             settling: None,
             state: None,
             restoring: false,
+            skipped: 0,
             multiple_spares: false,
             error: None,
             pause: None,
@@ -57,9 +60,23 @@ impl Run {
         self.pause = None;
         self.settling = None;
         // A send may already have succeeded. Leave the receipt check armed.
-        if self.waiting.is_some() {
-            self.waiting = Some(Clock.open_for() + Duration::from_secs(6));
+        if let Some((deadline, _)) = &mut self.waiting {
+            *deadline = Clock.open_for() + Duration::from_secs(6);
         }
+    }
+
+    pub(super) fn leave_helper(&mut self) {
+        self.helper = None;
+        self.pause = None;
+        self.error = Some("Check the stack tile in the room.".into());
+    }
+
+    pub(super) fn skip(&mut self) {
+        self.waiting = None;
+        self.settling = None;
+        self.state = None;
+        self.done += 1;
+        self.skipped += 1;
     }
 
     pub fn status(&self) -> Option<&'static str> {
@@ -86,7 +103,7 @@ impl Run {
             match self.advance(selected, steps, terrain, now) {
                 Ok(false) => return None,
                 Ok(true) => {}
-                Err(why) if !self.stop && self.state.is_none() => {
+                Err(why) if !self.stop => {
                     self.pause = Some(why);
                     return None;
                 }
@@ -100,6 +117,10 @@ impl Run {
             match h.restore(now) {
                 Ok(false) => return None,
                 Ok(true) => {}
+                Err(why) if !self.stop => {
+                    self.pause = Some(why);
+                    return None;
+                }
                 Err(why) => {
                     h.cancel();
                     let previous = self.error.take().unwrap_or_default();
@@ -107,7 +128,10 @@ impl Run {
                 }
             }
         }
-        let mut message = format!("Moved {} of {}.", self.done, self.total);
+        let mut message = format!("Moved {} of {}.", self.done - self.skipped, self.total);
+        if self.skipped > 0 {
+            message.push_str(&format!(" {} skipped.", self.skipped));
+        }
         if let Some(why) = &self.error {
             message.push(' ');
             message.push_str(why);
@@ -136,16 +160,16 @@ impl Run {
                     && f.owner_id == before.owner_id
             })
             .ok_or_else(|| format!("Item {} changed or left the room.", step.id))?;
-        if let Some(deadline) = self.waiting {
+        if let Some((deadline, sent_state)) = self.waiting {
             if f.tile == Some(step.tile)
                 && f.direction == step.direction
                 && super::same_level(f.height, step.height)
             {
                 if placement::floor_first(&before.class.code) && !self.stop {
-                    if self.state.is_none() && f.state != before.state {
+                    if self.state.is_none() && f.state != sent_state {
                         self.state = Some(placement::StateChange::on_floor(
                             &f,
-                            before.state,
+                            sent_state,
                             step.tile,
                             f.height,
                             f.direction,
@@ -178,7 +202,6 @@ impl Run {
         if f.tile != before.tile
             || f.direction != before.direction
             || !super::same_level(f.height, before.height)
-            || f.state != before.state
         {
             return Err(format!(
                 "Item {} changed since preview. Check it before continuing.",
@@ -229,7 +252,7 @@ impl Run {
         }
         self.settling = None;
         Furniture.move_to(f.id, step.tile, step.direction);
-        self.waiting = Some(now + Duration::from_secs(6));
+        self.waiting = Some((now + Duration::from_secs(6), f.state));
         Ok(false)
     }
 }

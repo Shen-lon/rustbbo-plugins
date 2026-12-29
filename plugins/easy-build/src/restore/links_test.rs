@@ -417,3 +417,42 @@ fn removal_during_a_snapshot_never_sends_the_staged_write() {
     assert_eq!(run.skipped, 2);
     assert!(!c.done().iter().any(|s| s.contains("UpdateAction")));
 }
+
+#[test]
+fn skipping_a_duplicate_excludes_subvariables_and_preserves_unrelated_settings() {
+    let _c = Client::with(EasyBuild::default());
+    let (p, recipe) = prepare(
+        serde_json::from_value(json!({
+            "furni":[
+                {"id":1,"className":"wf_var_room","location":{"x":0,"y":0}},
+                {"id":2,"className":OUTPUT,"location":{"x":1,"y":0}},
+                {"id":3,"className":OUTPUT,"location":{"x":2,"y":0}},
+                {"id":4,"className":"wf_act_change_var_val","location":{"x":3,"y":0}}
+            ],
+            "wired":{
+                "variables":[{"wiredId":1,"config":"points"}],
+                "variables_map":{"points":"100301","other":"52"},
+                "addons":[{"wiredId":2,"variableIds":[FIELD]},{"wiredId":3,"variableIds":["52"]}],
+                "effects":[{"wiredId":4,"variableIds":["52","100301"]}]
+            }
+        }))
+        .unwrap(),
+    );
+    let mut run = Run::new((1, 1).into(), 0., None, None);
+    run.cursor = recipe
+        .steps
+        .iter()
+        .position(|op| matches!(op, Op::Save(Kind::Variable, _)))
+        .unwrap();
+    run.task = Task::Read(catalog(1, &[("55", "points", 0, 1)]));
+    run.paused = Some(run.conflicts.pause(&p, &recipe, 0));
+    run.choose_variable(&p, &recipe, VariableAction::Reuse);
+    assert!(run.paused.is_some());
+    run.choose_variable(&p, &recipe, VariableAction::Skip);
+    assert_eq!(run.removals.blocked, BTreeSet::from([1, 2, 4]));
+    assert_eq!(run.skipped, 1);
+    assert!(matches!(recipe.steps[run.cursor], Op::Refresh));
+    run.task = Task::Read(catalog(1, &[("55", "points", 0, 1), ("56", "other", 0, 1)]));
+    run.tick(&p, &recipe, &[]).unwrap();
+    assert_eq!(run.variables, Variables::from([("52".into(), "56".into())]));
+}

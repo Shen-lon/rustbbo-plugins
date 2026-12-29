@@ -23,6 +23,7 @@ fn profile_ui_copy_floor_progress_with_and_without_captured_heights() {
             // Each sample is a separate UI job. Avoid accumulating eleven
             // rooms' host calls against one simulated event budget.
             let mut c = Client::with(EasyBuild::default());
+            c.when(|| Furniture.class_named("wf_xtra_or_eval"), None);
             c.change_room(|r| {
                 r.width = 32;
                 r.length = 32;
@@ -336,6 +337,7 @@ fn export_can_skip_one_or_all_unreadable_wired_settings_and_keep_the_boxes() {
 #[test]
 fn window_controls_work_in_sdk_and_leave_room_cancels() {
     let mut c = Client::with(EasyBuild::default());
+    c.when(|| Furniture.class_named("wf_xtra_or_eval"), None);
     c.when(|| Wired.can_edit(), true);
     c.when(
         || Furniture.all(),
@@ -399,6 +401,7 @@ fn whole_room_ignores_an_unfinished_area_selection() {
 #[test]
 fn no_editor_rights_means_no_requests() {
     let mut c = Client::with(EasyBuild::default());
+    c.when(|| Furniture.class_named("wf_xtra_or_eval"), None);
     c.when(|| Wired.can_edit(), false);
     c.when(|| Furniture.all(), vec![item(1, "lamp", 3)]);
     c.open(EasyBuild::PANEL)
@@ -433,6 +436,7 @@ fn malformed_variable_chunk_invalidates_the_entire_response() {
 #[test]
 fn furniture_only_saves_without_network_and_keeps_old_files() {
     let mut c = Client::with(EasyBuild::default());
+    c.when(|| Furniture.class_named("wf_xtra_or_eval"), None);
     c.when(|| Wired.can_edit(), true);
     c.when(|| Furniture.all(), vec![item(1, "lamp", 1)]);
     for expected in ["Test.json", "Test-2.json"] {
@@ -457,6 +461,7 @@ fn furniture_only_saves_without_network_and_keeps_old_files() {
 
 fn builder(items: Vec<Furni>) -> Client<EasyBuild> {
     let mut c = Client::with(EasyBuild::default());
+    c.when(|| Furniture.class_named("wf_xtra_or_eval"), None);
     c.when(|| Wired.can_edit(), true);
     c.when(|| Furniture.all(), items);
     c
@@ -646,6 +651,7 @@ fn area_without_a_name_replaces_last_copy_but_never_creates_a_file() {
         .click("Last copy");
     // No BC response in this room. Allow time for inventory fallback.
     c.wait(Duration::from_secs(8));
+    c.open(panel).click("Advanced information");
     assert!(c.open(panel).shows("1 tile, 1 item"));
     assert!(!c.done().iter().any(|s| s.contains("place_at")));
 }

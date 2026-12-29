@@ -83,7 +83,12 @@ impl EasyBuild {
                 }
                 Snapshot::Indexing(index) => {
                     let done = index.layout.floor_count();
-                    Progress::new(done, done + index.remaining()).show(ui, "Furniture");
+                    Progress::new(done, done + index.remaining()).show(
+                        ui,
+                        "Furniture",
+                        &mut self.copy_eta,
+                        false,
+                    );
                 }
             }
             if ui.button("Cancel copy").clicked() {
@@ -122,22 +127,36 @@ impl EasyBuild {
             let layout = &job.layout;
             ui.title(count(layout.floor_count(), "floor item"));
             if let Some((label, done, total)) = job.progress() {
-                Progress::new(done, total).show(ui, label);
+                Progress::new(done, total).show(
+                    ui,
+                    label,
+                    &mut self.copy_eta,
+                    job.paused.is_some(),
+                );
             }
             if job.paused.is_none() {
-                ui.text(job.status());
+                ui.text(crate::labels::describe(
+                    &job.status(),
+                    job.layout.next().map(|b| b.class.as_str()),
+                ));
             }
             if job.skipped > 0 {
                 ui.text(job.skip_summary()).small();
+            }
+            if job.missing_catalog() && ui.button("Save without WIRED settings").clicked() {
+                job.omit_settings();
             }
             let can_skip = job.can_skip();
             if can_skip {
                 ui.text("Skip keeps the box in the JSON without its settings.")
                     .small();
             }
+            let why = job.paused.as_deref().map(|text| {
+                crate::labels::describe(text, job.layout.next().map(|b| b.class.as_str()))
+            });
             match errors::controls(
                 ui,
-                job.paused.as_deref(),
+                why.as_deref(),
                 Some(&mut job.always_skip),
                 true,
                 can_skip,

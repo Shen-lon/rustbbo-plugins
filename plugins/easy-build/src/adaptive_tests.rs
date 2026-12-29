@@ -174,6 +174,7 @@ fn saved_stack_ui_previews_a_rotated_tile_with_a_separate_spare() {
         .click("Done");
     mock_preview(&mut c, &save, (1, 6), 0.);
     load(&mut c);
+    c.open(PANEL).click("Advanced information");
     let story = c.open(PANEL).story();
     assert!(story.contains("includes stack tile"), "{story}");
     assert!(c.click_tile((1, 6)).is_cancelled());
@@ -197,6 +198,7 @@ fn queue_tile_ui_keeps_the_stacker_for_raised_variants() {
             .click("Done");
         mock_preview(&mut c, &save, (2, 6), 0.);
         load(&mut c);
+        c.open(PANEL).click("Advanced information");
         let story = c.open(PANEL).story();
         assert!(story.contains("includes stack tile"), "{code}: {story}");
         assert!(c.click_tile((2, 6)).is_cancelled());
