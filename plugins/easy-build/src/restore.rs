@@ -1,7 +1,7 @@
 //! Single-flight room changes. Never send a later WIRED save until the
 //! previous save is acknowledged and all temporary poses are restored.
 use crate::{
-    decode,
+    decode, labels,
     placement::{self, Placement},
     plan::Plan,
     pose::Pose,
@@ -439,7 +439,7 @@ impl Run {
             Op::Place(i) if p.furni[*i].is_trigger() => Some("Trigger placement failed"),
             Op::Release(_) => Some("Trigger move failed"),
             Op::Save(..) => Some("WIRED setup failed"),
-            Op::Refresh => Some("Room variables unavailable"),
+            Op::Refresh => Some("Check variable links"),
             _ => None,
         }
     }
@@ -488,6 +488,23 @@ impl Run {
         self.paused = None;
     }
 
+    pub fn variable_skip_hint(&self) -> Option<&'static str> {
+        let Task::Read(catalog) = &self.task else {
+            return None;
+        };
+        Some(match &catalog.dependency {
+            links::Dependency::Catalog => {
+                "Skip leaves every remaining WIRED that needs a variable link unconfigured."
+            }
+            links::Dependency::Parent(_) => {
+                "Skip leaves only WIREDs that need this variable unconfigured."
+            }
+            links::Dependency::Field(_) => {
+                "Skip leaves only WIREDs that need this field unconfigured."
+            }
+        })
+    }
+
     pub fn skip_pending(&self) -> bool {
         self.paused.is_some()
             && self.skippable
@@ -522,28 +539,44 @@ impl Run {
                 .insert(p.wired.variables[i].config.clone());
         }
         let reason = self.paused.take().unwrap();
-        let label = crate::labels::describe(&self.status(recipe, p), self.active_code(recipe, p));
-        if reason.starts_with(&label) {
-            Chat.notice(format!("Skipped. {reason}"));
-        } else {
-            Chat.notice(format!("Skipped. {label}. {reason}"));
+        if !matches!(op, Op::Refresh) {
+            let label = labels::describe(&self.status(recipe, p), self.active_code(recipe, p));
+            let reason = crate::errors::notice(&reason);
+            if reason.starts_with(&label) {
+                Chat.notice(format!("Skipped. {reason}"));
+            } else {
+                Chat.notice(format!("Skipped. {label}. {reason}"));
+            }
         }
         self.skippable = false;
         // A refresh is a prerequisite, not a WIRED save. Keep the complete
         // reply and resolve again for the remaining consumers on the next tick.
         // Each excluded save is counted at its own position in the queue.
         if let (Op::Refresh, Task::Read(catalog)) = (op, &self.task) {
+            let name = catalog.dependency.name(recipe);
+            let mut count = 0;
             for step in &recipe.steps[self.cursor..] {
                 let Op::Save(kind, i) = *step else { continue };
                 let (row, class) = recipe.row(p, kind, i);
-                if class != "wf_var_reference"
+                if !self.removals.blocked.contains(&row.wired_id)
+                    && class != "wf_var_reference"
                     && row
                         .variable_ids
                         .iter()
                         .any(|id| catalog.dependency.affects(id))
                 {
                     self.conflicts.skipped.insert(row.wired_id);
+                    count += 1;
                 }
+            }
+            match (name, count) {
+                (Some(name), 1) => Chat.notice(format!("Skipped one WIRED linked to ‘{name}’.")),
+                (Some(name), _) => {
+                    Chat.notice(format!("Skipped {count} WIREDs linked to ‘{name}’."))
+                }
+                (None, _) => Chat.notice(format!(
+                    "Skipped settings for {count} WIREDs with missing links."
+                )),
             }
             self.recheck_dependencies(p, recipe);
             if !self.removals.skip_refresh {
@@ -739,7 +772,7 @@ impl Run {
         match &self.task {
             Task::Place(t) => t.status(),
             Task::Write(w) => w.label.clone(),
-            Task::Read(_) => "Refreshing variable IDs by name…".into(),
+            Task::Read(_) => "Checking room variables…".into(),
             Task::Release(_) => "Moving triggers…".into(),
             Task::Idle => match recipe.steps.get(self.cursor) {
                 Some(Op::Place(i)) if placement::saved_stack(&p.furni[*i]) => {
@@ -887,10 +920,9 @@ impl Run {
             Op::Save(kind, i) => {
                 self.skippable = true;
                 let (row, class) = recipe.row(p, kind, i);
-                let id = self
-                    .live
-                    .get(&row.wired_id)
-                    .ok_or("WIRED box has no room ID.")?;
+                if !self.live.contains_key(&row.wired_id) {
+                    return Err("The WIRED box is missing. Check its position in the room.".into());
+                }
                 let bindings = recipe
                     .bindings
                     .get(&row.wired_id)
@@ -905,7 +937,9 @@ impl Run {
                     self.origin,
                     self.base,
                 )
-                .map_err(|e| format!("{class}, room ID {id}. {e}"))?;
+                .map_err(|why| {
+                    recipe.write_error(p, Some(self.origin), row, class, &self.variables, why)
+                })?;
                 let mut pose = Pose::new(
                     bindings,
                     &self.live,
@@ -921,7 +955,14 @@ impl Run {
                     message,
                     bytes,
                     ack: Ack::Staging,
-                    label: format!("Setting up {class}, room ID {id}"),
+                    label: {
+                        let at = &p.furni[recipe.members[&row.wired_id]].location;
+                        format!(
+                            "Setting up {class} at ({}, {})",
+                            self.origin.x + at.x,
+                            self.origin.y + at.y
+                        )
+                    },
                 }))
             }
             Op::Refresh => Task::Read(Catalog::request(now)),
@@ -1201,7 +1242,8 @@ impl Run {
                 if !c.done {
                     if now >= c.deadline {
                         return Err(
-                            "No complete variable catalog. Retry to request it again.".into()
+                            "The room did not send all its variables. Choose Retry to check again."
+                                .into(),
                         );
                     }
                     return Ok(false);
@@ -1218,7 +1260,7 @@ impl Run {
                     )
                     .map_err(|failure| {
                         c.dependency = failure.dependency;
-                        failure.message
+                        recipe.link_message(p, self.origin, failure.wired_id, &failure.message)
                     })?;
                 for message in notices {
                     Chat.notice(message);

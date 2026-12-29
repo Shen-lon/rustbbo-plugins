@@ -286,7 +286,7 @@ impl Recipe {
                     .get(&row.wired_id)
                     .map_or(&[][..], Vec::as_slice);
                 save::build(k, class, row, bindings, &ids, &vars, (0, 0).into(), 0.0)
-                    .map_err(|why| format!("{class} (WIRED #{}). {why}", row.wired_id))?;
+                    .map_err(|why| self.write_error(p, None, row, class, &vars, why))?;
             }
         }
         Ok(())

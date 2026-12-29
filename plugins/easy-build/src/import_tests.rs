@@ -1248,7 +1248,9 @@ fn each_rejected_wired_save_requires_its_own_decision() {
         assert!(c.is_open(EasyBuild::PANEL));
         let story = c.open(EasyBuild::PANEL).story();
         assert!(
-            story.contains("invalid_furni_source_count") && story.contains(&(8701 + i).to_string()),
+            story.contains("Check the number of furniture sources")
+                && story.contains(&format!("({}, 4)", 3 + i))
+                && !story.contains("invalid_furni_source_count"),
             "{story}"
         );
         assert!(!story.contains("Always skip errors"));
@@ -1347,7 +1349,9 @@ fn rejected_variable_save() -> Client<EasyBuild> {
     c.wait(Duration::from_secs(2));
     let story = c.open(EasyBuild::PANEL).story();
     assert!(
-        story.contains("71330") && story.contains("invalid_furni_source_count"),
+        story.contains("User variable at (3, 4)")
+            && story.contains("Check the number of furniture sources")
+            && !story.contains("wf_var_user"),
         "{story}"
     );
     assert!(!c.done().iter().any(|call| call.contains("UpdateAction")));
@@ -1365,7 +1369,7 @@ fn duplicate_variable() -> Client<EasyBuild> {
     for label in [
         "Variable name already exists",
         "points",
-        "wf_var_room",
+        "Room variable",
         "Skip linked WIREDs",
         "Stop pasting",
     ] {
@@ -1575,9 +1579,9 @@ fn rejected_variable_save_never_configures_the_placed_effect() {
     assert!(c.is_open(EasyBuild::PANEL));
     let dialog = c.open(EasyBuild::PANEL).story();
     assert!(
-        dialog.contains("71330")
+        dialog.contains("User variable at (3, 4)")
             && dialog.contains("Retry")
-            && dialog.contains("invalid_furni_source_count")
+            && dialog.contains("Check the number of furniture sources")
     );
     c.close(EasyBuild::PANEL);
     assert!(c.plugin().timer.is_stopped() && c.plugin().expiry.is_stopped());

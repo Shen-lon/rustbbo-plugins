@@ -57,7 +57,7 @@ fn recovery_controls(ui: &mut Ui, mode: Recovery, reason: &str) -> errors::Actio
 }
 
 fn variable_choice(ui: &mut Ui, name: &str, class: &str, state: Match) -> Option<VariableAction> {
-    ui.text(format!("{name} · {}", crate::labels::named(class)))
+    ui.text(format!("{name} · {}", crate::labels::wired(class)))
         .bold()
         .tip(class);
     ui.text("The new box stays unconfigured. Choose how to handle WIREDs that use this variable.")
@@ -809,6 +809,7 @@ impl Import {
         let duplicate = run.choosing_variable();
         if !removed
             && !duplicate
+            && run.variable_skip_hint().is_none()
             && let Some(reason) = &run.paused
         {
             let context = crate::labels::describe(
@@ -855,6 +856,9 @@ impl Import {
                 errors::Action::Skip => run.accept_warning(&self.preset, &self.recipe),
             }
         } else if !removed && (!run.stopping || run.paused.is_some()) {
+            if can_skip && let Some(hint) = run.variable_skip_hint() {
+                ui.text(hint).small();
+            }
             match errors::controls(
                 ui,
                 run.paused.as_deref(),

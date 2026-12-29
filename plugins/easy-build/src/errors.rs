@@ -24,16 +24,14 @@ pub fn reason(ui: &mut Ui, message: &str) {
             ui.text(context.trim_end()).small();
         }
         ui.text("Check the number of furniture sources in this WIRED box.")
-            .color(color);
-        ui.text(&message[context.len()..]).small();
-    } else if let Some((context, detail)) = message.split_once("wiredfurni.error.") {
+            .color(color)
+            .tip(&message[context.len()..]);
+    } else if let Some((context, _)) = message.split_once("wiredfurni.error.") {
         if !context.is_empty() {
             ui.text(context.trim_end()).small();
         }
         ui.text("The hotel rejected these WIRED settings. Check the box and try again.")
-            .color(color);
-        ui.text(detail.replace(['_', '.'], " "))
-            .small()
+            .color(color)
             .tip(message);
     } else {
         ui.text(message).color(color);

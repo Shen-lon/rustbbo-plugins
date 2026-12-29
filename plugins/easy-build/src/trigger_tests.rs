@@ -449,7 +449,7 @@ fn continuing_does_not_dismiss_an_unrelated_validation_error() {
     c.wait(TICK);
     let panel = c.open(EasyBuild::PANEL).story();
     assert!(
-        panel.contains("invalid_furni_source_count") && panel.contains("Retry"),
+        panel.contains("Check the number of furniture sources") && panel.contains("Retry"),
         "{panel}"
     );
     assert_eq!(moves(&c), 0);
@@ -483,7 +483,10 @@ fn rejected_or_cancelled_save_never_releases_the_parked_stack() {
             c.happens(error);
             c.wait(TICK);
             let panel = c.open(EasyBuild::PANEL).story();
-            assert!(panel.contains("invalid_furni_source_count"), "{panel}");
+            assert!(
+                panel.contains("Check the number of furniture sources"),
+                "{panel}"
+            );
         }
         c.open(EasyBuild::PANEL).click("Stop pasting");
         // A late save acknowledgement cannot release a stopped import.
@@ -509,7 +512,9 @@ fn skipping_a_failed_save_still_releases_every_placed_trigger() {
         {
             let panel = c.open(EasyBuild::PANEL).story();
             assert!(
-                panel.contains("8301") && panel.contains("Skip") && panel.contains("Retry"),
+                panel.contains("Click furniture at (3, 4)")
+                    && panel.contains("Skip")
+                    && panel.contains("Retry"),
                 "{panel}"
             );
             c.open(EasyBuild::PANEL).click("Skip");
@@ -883,7 +888,8 @@ fn failed_trigger_drop_opens_a_review_and_cannot_repeat_the_drop() {
     assert!(
         dialog.contains("Trigger placement failed")
             && dialog.contains("Retry")
-            && dialog.contains(CLICK),
+            && dialog.contains("Click furniture")
+            && !dialog.contains(CLICK),
         "{dialog}"
     );
     c.open(EasyBuild::PANEL).click("Retry");

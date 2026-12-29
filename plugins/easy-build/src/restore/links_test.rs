@@ -17,6 +17,20 @@ const FIELD: &str = "s100301-2147400101-1";
 const XP: &str = "wf_xtra_var_lvlup_system";
 const OUTPUT: &str = "wf_xtra_text_output_variable";
 
+fn link_client() -> Client<EasyBuild> {
+    let mut c = Client::with(EasyBuild::default());
+    for code in [
+        OUTPUT,
+        XP,
+        "wf_var_room",
+        "wf_cnd_var_val_match",
+        "wf_xtra_filter_users_by_var",
+    ] {
+        c.when(|| Furniture.class_named(code), None);
+    }
+    c
+}
+
 fn piece(id: i32, code: &str, x: i32) -> Furni {
     Furni {
         id: id.into(),
@@ -98,12 +112,12 @@ fn check(
     }
     result
         .map(|notices| (map, notices))
-        .map_err(|error| error.message)
+        .map_err(|error| recipe.link_message(p, (1, 1).into(), error.wired_id, &error.message))
 }
 
 #[test]
 fn old_var2_output_uses_the_unique_local_field_after_switching_rooms() {
-    let _c = Client::with(EasyBuild::default());
+    let _c = link_client();
     let preset = sample(false);
     let current = catalog(
         20,
@@ -130,17 +144,24 @@ fn old_var2_output_uses_the_unique_local_field_after_switching_rooms() {
 
 #[test]
 fn same_room_requires_original_variable_and_creator_then_retry_works() {
-    let mut c = Client::with(EasyBuild::default());
+    let mut c = link_client();
     let preset = sample(true);
     let wrong_parent = catalog(10, &[("72", "var2", 10, 1), ("s72-400-1", "xp", 1, 1)]);
     let why = check(&preset, &wrong_parent).unwrap_err();
-    assert!(why.contains("picked up") && why.contains("wf_var_user") && why.contains("var2"));
+    assert!(why.contains("picked up") && why.contains("User variable") && why.contains("var2"));
     let wrong_box = catalog(
         10,
         &[("100301", "var2", 10, 1), ("s100301-400-1", "xp", 1, 1)],
     );
     let why = check(&preset, &wrong_box).unwrap_err();
-    for phrase in [XP, "var2", "WIRED #8", OUTPUT, "picked up", "2147400101"] {
+    assert!(!why.contains("2147400101") && !why.contains("wf_"));
+    for phrase in [
+        "Level up system",
+        "var2",
+        "(1, 1)",
+        "Text output",
+        "picked up",
+    ] {
         assert!(why.contains(phrase), "{why}");
     }
     c.when(
@@ -155,7 +176,7 @@ fn same_room_requires_original_variable_and_creator_then_retry_works() {
 
 #[test]
 fn retry_fetches_a_fresh_catalog_before_placing_or_sending_an_output() {
-    let mut c = Client::with(EasyBuild::default());
+    let mut c = link_client();
     c.change_room(|r| r.id = 10);
     let (p, recipe) = sample(true);
     let mut run = Run::new((2, 2).into(), 0., None, None);
@@ -186,7 +207,7 @@ fn retry_fetches_a_fresh_catalog_before_placing_or_sending_an_output() {
 
 #[test]
 fn copied_reference_and_existing_variable_use_different_creators_in_one_paste() {
-    let _c = Client::with(EasyBuild::default());
+    let _c = link_client();
     let (p, recipe) = prepare(
         serde_json::from_value(json!({
             "furni":[
@@ -232,7 +253,7 @@ fn copied_reference_and_existing_variable_use_different_creators_in_one_paste() 
 
 #[test]
 fn wrong_type_or_ambiguous_creator_never_redirects_var2() {
-    let mut c = Client::with(EasyBuild::default());
+    let mut c = link_client();
     let preset = sample(true);
     for (availability, target) in [(10, 0), (10, -10), (10, -20), (20, 1), (10, 100)] {
         let wrong = catalog(
@@ -242,7 +263,11 @@ fn wrong_type_or_ambiguous_creator_never_redirects_var2() {
                 ("s72-400-1", "xp", 0, 1),
             ],
         );
-        assert!(check(&preset, &wrong).unwrap_err().contains("wf_var_user"));
+        assert!(
+            check(&preset, &wrong)
+                .unwrap_err()
+                .contains("User variable")
+        );
     }
     let different = catalog(11, &[("72", "Var2", 10, 1), ("s72-400-1", "xp", 0, 1)]);
     assert!(check(&preset, &different).is_err());
@@ -270,7 +295,7 @@ fn wrong_type_or_ambiguous_creator_never_redirects_var2() {
 
 #[test]
 fn copy_outside_creator_then_paste_across_rooms_sends_one_notice_and_the_live_field() {
-    let mut c = Client::with(EasyBuild::default());
+    let mut c = link_client();
     c.change_room(|r| r.id = 20);
     let mut selection = Index::with_outside(
         vec![piece(18, OUTPUT, 1), piece(SOURCE, XP, 3)],
@@ -344,7 +369,7 @@ fn copy_outside_creator_then_paste_across_rooms_sends_one_notice_and_the_live_fi
 
 #[test]
 fn removed_room_variable_skips_only_its_consumers_and_never_uses_a_namesake() {
-    let _c = Client::with(EasyBuild::default());
+    let _c = link_client();
     let (p, recipe) = prepare(
         serde_json::from_value(json!({
             "furni":[
@@ -392,7 +417,7 @@ fn removed_room_variable_skips_only_its_consumers_and_never_uses_a_namesake() {
 
 #[test]
 fn removal_during_a_snapshot_never_sends_the_staged_write() {
-    let mut c = Client::with(EasyBuild::default());
+    let mut c = link_client();
     let (p, recipe) = prepare(
         serde_json::from_value(json!({
             "furni":[
@@ -422,7 +447,7 @@ fn removal_during_a_snapshot_never_sends_the_staged_write() {
 
 #[test]
 fn skipping_a_duplicate_excludes_subvariables_and_preserves_unrelated_settings() {
-    let _c = Client::with(EasyBuild::default());
+    let _c = link_client();
     let (p, recipe) = prepare(
         serde_json::from_value(json!({
             "furni":[
@@ -494,7 +519,7 @@ fn at_refresh(recipe: &Recipe, catalog: Catalog) -> Run {
 
 #[test]
 fn skip_missing_context_keeps_the_user_filter_and_skips_only_its_two_conditions() {
-    let _c = Client::with(EasyBuild::default());
+    let _c = link_client();
     let (p, mut recipe) = mixed_links();
     for _ in 0..2 {
         let mut run = at_refresh(&recipe, catalog(20, &[("704", "score", 10, 1)]));
@@ -543,7 +568,7 @@ fn skip_missing_context_keeps_the_user_filter_and_skips_only_its_two_conditions(
 
 #[test]
 fn skip_unavailable_catalog_never_uses_an_incomplete_chunk_or_blocks_builtins() {
-    let _c = Client::with(EasyBuild::default());
+    let _c = link_client();
     let (p, recipe) = mixed_links();
     let mut reply = catalog(20, &[("704", "score", 10, 1)]);
     reply.done = false;
@@ -559,7 +584,7 @@ fn skip_unavailable_catalog_never_uses_an_incomplete_chunk_or_blocks_builtins() 
 
 #[test]
 fn skip_missing_field_preserves_parent_and_distinct_siblings() {
-    let _c = Client::with(EasyBuild::default());
+    let _c = link_client();
     let (p, recipe) = prepare(
         serde_json::from_value(json!({
             "furni":[
@@ -590,4 +615,61 @@ fn skip_missing_field_preserves_parent_and_distinct_siblings() {
     run.tick(&p, &recipe, &[]).unwrap();
     assert_eq!(run.variables["51"], "704");
     assert_eq!(run.variables["s51-r10-88-2\t1"], "s704-r10-88-2\t1");
+}
+
+#[test]
+fn link_failures_and_skip_notices_name_the_variable_and_locate_the_box() {
+    let mut c = link_client();
+    let (p, recipe) = mixed_links();
+    let code = "wf_cnd_var_val_match";
+    let class = FurniClass {
+        code: code.into(),
+        name: "Compare values".into(),
+        ..Default::default()
+    };
+    c.when(|| Furniture.class_named(code), Some(class.clone()));
+    let mut run = at_refresh(&recipe, catalog(20, &[("704", "score", 10, 1)]));
+    run.origin = (7, 8).into();
+    let error = run.tick(&p, &recipe, &[]).unwrap_err();
+    assert!(
+        error.contains("‘round’ (Context variable)")
+            && error.contains("Compare values at (8,")
+            && error.contains("retry"),
+        "{error}"
+    );
+    for raw in ["wf_", "WIRED #", "room ID", "704"] {
+        assert!(!error.contains(raw), "{error}");
+    }
+    run.paused = Some(error);
+    assert!(run.variable_skip_hint().unwrap().contains("only WIREDs"));
+    assert!(run.skip(&p, &recipe));
+    assert!(
+        c.done()
+            .iter()
+            .any(|call| call.contains("Skipped 2 WIREDs linked to ‘round’."))
+    );
+    assert!(
+        !c.done()
+            .iter()
+            .any(|call| call.contains("Refreshing variable IDs"))
+    );
+}
+
+#[test]
+fn missing_mapping_at_write_uses_the_saved_name_and_tile_instead_of_ids() {
+    let _c = link_client();
+    let (p, recipe) = mixed_links();
+    let mut run = Run::new((5, 6).into(), 0., None, None);
+    run.live.insert(4, 1004);
+    run.cursor = recipe
+        .steps
+        .iter()
+        .position(|op| matches!(op, Op::Save(Kind::Addon, 0)))
+        .unwrap();
+    let why = run.tick(&p, &recipe, &[]).unwrap_err();
+    assert!(
+        why.contains("‘score’") && why.contains("Users with highest/lowest variable at (7, 6)"),
+        "{why}"
+    );
+    assert!(!why.contains("51") && !why.contains("1004") && !why.contains("wf_"));
 }

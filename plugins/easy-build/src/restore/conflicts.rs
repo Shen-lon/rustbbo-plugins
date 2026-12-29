@@ -29,7 +29,11 @@ impl Conflicts {
     pub(super) fn pause(&mut self, p: &Preset, recipe: &Recipe, i: usize) -> String {
         self.pending = Some(i);
         let (row, class) = recipe.row(p, Kind::Variable, i);
-        format!("Variable name already exists. {} ({class})", row.config)
+        format!(
+            "Variable name already exists. {} ({})",
+            row.config,
+            labels::wired(class)
+        )
     }
 
     // A name can be transferred to a different variable while the player

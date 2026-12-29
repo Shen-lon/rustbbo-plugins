@@ -115,6 +115,11 @@ fn import_addons_precede_refresh_and_both_consumers_use_the_exact_catalog_fields
 
 #[test]
 fn reject_wrong_room_missing_parent_and_field_then_resolve_on_retry() {
+    let mut c = Client::with(EasyBuild::default());
+    c.when(
+        || Furniture.class_named("wf_xtra_text_output_variable"),
+        None,
+    );
     let (p, recipe) = build();
     let mut catalog = Catalog {
         map: decode::Parents::from([(
@@ -135,8 +140,10 @@ fn reject_wrong_room_missing_parent_and_field_then_resolve_on_retry() {
             &BTreeSet::new(),
         )
     };
-    let why = resolve(&catalog, &mut map).unwrap_err().message;
-    assert!(why.contains("points") && why.contains("WIRED #2"));
+    let error = resolve(&catalog, &mut map).unwrap_err();
+    assert_eq!(error.wired_id, Some(2));
+    let why = recipe.link_message(&p, (0, 0).into(), error.wired_id, &error.message);
+    assert!(why.contains("points") && why.contains("Text output"));
     catalog.map.insert(
         "points".into(),
         BTreeMap::from([("81".into(), "wf_var_reference")]),
@@ -146,11 +153,11 @@ fn reject_wrong_room_missing_parent_and_field_then_resolve_on_retry() {
         "s81-2147400101-1".into(),
         "s81-r90000001-999-1".into(),
     ]);
-    let why = resolve(&catalog, &mut map).unwrap_err().message;
+    let error = resolve(&catalog, &mut map).unwrap_err();
+    assert_eq!(error.wired_id, Some(2));
+    let why = recipe.link_message(&p, (0, 0).into(), error.wired_id, &error.message);
     assert!(
-        why.contains("points")
-            && why.contains("wf_xtra_text_output_variable")
-            && why.contains("WIRED #2")
+        why.contains("points") && why.contains("Import variable") && why.contains("Text output")
     );
     assert!(save::remap_variable(&p.wired.addons[0].variable_ids[0], &map).is_err());
     catalog.subvariables.insert(FIELDS[0].into());

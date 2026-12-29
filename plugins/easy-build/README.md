@@ -22,6 +22,8 @@ If a trigger or WIRED setup pauses, fix the problem in the room, close the WIRED
 
 ### Missing variable links
 
+When a link is missing, the pause shows the variable name and type when known, along with the first affected WIRED and its destination tile. The panel explains what **Skip** will leave unconfigured. Chat reports how many WIREDs were skipped.
+
 Choose **Retry** after restoring the missing variable or add-on. Ezbuilder reads the room’s variable list again. **Skip** leaves only the WIREDs that need that missing link unconfigured. Other variables still link, including ones you chose to reuse. If only one generated field is missing, its parent and other fields remain available.
 
 If the entire room variable list is unavailable, try **Retry** first. Skipping without a complete list leaves all remaining settings that require variable links unconfigured. Other settings continue and triggers still move.

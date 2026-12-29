@@ -119,6 +119,7 @@ fn new_exports_record_the_creator_and_reload_it_without_guessing_from_masks() {
 
 #[test]
 fn missing_xp_creator_never_retargets_its_consumer() {
+    let _c = Client::with(crate::EasyBuild::default());
     let mut p: Preset = serde_json::from_str(XP).unwrap();
     let recipe = plan_for(&mut p);
     let (partial, count) = recipe.available(&p, &BTreeSet::from([2]));
@@ -143,7 +144,7 @@ fn missing_xp_creator_never_retargets_its_consumer() {
             &BTreeSet::new(),
         )
         .unwrap_err();
-    assert!(failure.message.contains("subvariable"));
+    assert!(failure.message.contains("field") && failure.message.contains("test"));
     assert!(save::remap_variable(&p.wired.effects[0].variable_ids[0], &map).is_err());
 }
 
