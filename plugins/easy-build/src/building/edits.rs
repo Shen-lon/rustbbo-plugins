@@ -98,7 +98,13 @@ impl Applying {
             failed: None,
         }
     }
-    fn tick(&mut self, room: i32, now: Duration, can_send: bool) -> Result<bool, String> {
+    fn tick(
+        &mut self,
+        room: i32,
+        now: Duration,
+        can_send: bool,
+        details: &crate::preset::Details,
+    ) -> Result<bool, String> {
         let f = self.expected.now().ok_or("The item left the room.")?;
         let info = Room
             .info()
@@ -113,6 +119,21 @@ impl Applying {
             })
         {
             return Err("Use your own items or BC items in your room.".into());
+        }
+        // An update can revoke use while an edit is queued or in flight.
+        // Leave the other properties and the user's Force state toggle alone.
+        if crate::details::live_state(&f, details).is_none()
+            && let Some(offset) = self.changes[self.done..]
+                .iter()
+                .position(|(_, to)| matches!(to, Value::State(_)))
+        {
+            self.changes.remove(self.done + offset);
+            if offset == 0 {
+                self.sent = None;
+                if self.done == self.changes.len() {
+                    return Ok(true);
+                }
+            }
         }
         if let Some(sent) = self.sent {
             let (_, to) = self.changes[self.done];
@@ -142,7 +163,9 @@ impl Applying {
             return Ok(false);
         }
         let (from, to) = self.changes[self.done];
-        if f != self.expected || from.read(&f).inspect_err(|_| self.failed = Some(to))? != from {
+        if !crate::mover::same_except_state(&self.expected, &f)
+            || from.read(&f).inspect_err(|_| self.failed = Some(to))? != from
+        {
             return Err("Item changed during this edit.".into());
         }
         if let Err(why) = to.send(&f) {
@@ -187,7 +210,7 @@ impl Tool {
         });
     }
 
-    fn begin(&mut self, req: Request) {
+    fn begin(&mut self, req: Request, details: &crate::preset::Details) {
         let mut changes = Vec::new();
         self.status.clear();
         for desired in req.values {
@@ -199,6 +222,9 @@ impl Tool {
                 continue;
             }
             if let Value::State(wanted) = desired {
+                if wanted < 0 || crate::details::live_state(&req.item, details).is_none() {
+                    continue;
+                }
                 // Loaded animation IDs can be sparse. An empty list, or one
                 // missing the item's current state, isn't authoritative.
                 let states = req.item.class.states();
@@ -213,7 +239,7 @@ impl Tool {
             self.engine.current = Some(Applying::new(req.item, changes));
         }
     }
-    pub(crate) fn tick(&mut self, now: Duration, step_ms: u16) {
+    pub(crate) fn tick(&mut self, now: Duration, step_ms: u16, details: &crate::preset::Details) {
         if self.seen.is_some() && !self.live(now) {
             self.disarm();
         }
@@ -225,13 +251,13 @@ impl Tool {
             && can_send
             && let Some(req) = self.queue.pop_front()
         {
-            self.begin(req);
+            self.begin(req, details);
         }
         let Some(task) = self.engine.current.as_mut() else {
             return;
         };
         let room = self.room.unwrap_or_default();
-        let result = task.tick(room, now, can_send);
+        let result = task.tick(room, now, can_send, details);
         if matches!(result, Ok(false)) {
             if task.sent == Some(now) {
                 self.engine.last_write = Some(now);

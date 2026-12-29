@@ -117,7 +117,6 @@ pub(crate) struct Import {
     inventory_wait: Option<Duration>,
     cart: Cart,
     partial: Option<Box<Partial>>,
-    club_status: String,
     estimated_usage: Option<i32>,
     picker: Picking,
     expires: Duration,
@@ -218,7 +217,6 @@ impl Import {
             inventory_wait: None,
             cart: Cart::default(),
             partial: None,
-            club_status: String::new(),
             estimated_usage: None,
             picker: Picking::None,
             expires: Duration::ZERO,
@@ -293,7 +291,7 @@ impl Import {
                 if !matches!(stage, Stage::Inventory | Stage::Stock | Stage::Allocate) {
                     break;
                 }
-                self.step(club)?;
+                self.step(club, &Default::default())?;
                 if self.stage == stage || self.inventory.len() > 1024 {
                     break;
                 }
@@ -539,12 +537,7 @@ impl Import {
             }
             self.track_handle();
         }
-        if self.replacement.is_some()
-            && let Some(run) = &mut self.run
-        {
-            run.check_replacement_state(&self.recipe, &mut self.preset, details);
-        }
-        if let Err(why) = self.step(club) {
+        if let Err(why) = self.step(club, details) {
             match self.stage {
                 Stage::Check if self.using_saved_position() => {
                     self.message = why;
@@ -624,7 +617,7 @@ impl Import {
         }
     }
 
-    fn step(&mut self, club: &mut Club) -> Result<(), String> {
+    fn step(&mut self, club: &mut Club, details: &crate::preset::Details) -> Result<(), String> {
         match self.stage {
             Stage::Reading => {
                 let r = self.reader.as_mut().unwrap();
@@ -669,7 +662,7 @@ impl Import {
             }
             Stage::PrepareSpare => self.prepare_first_spare(club)?,
             Stage::Drop if self.dropping.is_some() => self.drop_spare()?,
-            Stage::Run => self.advance_run()?,
+            Stage::Run => self.advance_run(details)?,
             Stage::Return => self.return_spares(),
             // These screens wait for a user action, not another timer tick.
             Stage::Missing

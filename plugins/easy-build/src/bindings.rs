@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// G-Presets 1.2.13 stores snapshot targets separately from the WIRED config.
 /// Only the target ID still refers to the source room at this point.
@@ -8,6 +8,7 @@ pub(crate) fn extract(
     wired_id: i32,
     config: &str,
     ids: &BTreeMap<i32, i32>,
+    ignored_states: &BTreeSet<i32>,
     origin: (i32, i32),
     base_z: f64,
 ) -> Result<(String, Vec<Value>, usize), String> {
@@ -58,7 +59,10 @@ pub(crate) fn extract(
         let altitude = fields.next().unwrap_or("N");
 
         let mut binding = json!({"furniId": target, "wiredId": wired_id});
-        if state != "N" {
+        if state != "N"
+            && !ignored_states.contains(&room_id)
+            && !state.parse::<i32>().is_ok_and(|n| n < 0)
+        {
             binding["state"] = json!(state);
         }
         if rotation != "N" {
@@ -103,6 +107,7 @@ mod tests {
             2125,
             "901,0,4,37,41,300;902,N,0,38,42,598;",
             &ids,
+            &BTreeSet::new(),
             (7, 11),
             3.0,
         )
@@ -121,6 +126,26 @@ mod tests {
     }
 
     #[test]
+    fn protected_and_negative_snapshot_states_keep_rotation_and_position() {
+        let (_, rows, _) = extract(
+            "wf_act_match_to_sshot",
+            7,
+            "902,2,4,8,7;903,-1,2,N,N;904,0,N,N,N",
+            &BTreeMap::from([(902, 1), (903, 2), (904, 3)]),
+            &BTreeSet::from([902]),
+            (5, 5),
+            0.,
+        )
+        .unwrap();
+        assert_eq!(
+            rows[0],
+            json!({"furniId":1,"wiredId":7,"rotation":4,"location":{"x":3,"y":2}})
+        );
+        assert_eq!(rows[1], json!({"furniId":2,"wiredId":7,"rotation":2}));
+        assert_eq!(rows[2]["state"], "0");
+    }
+
+    #[test]
     fn omits_unselected_targets_and_absent_fields() {
         let ids = BTreeMap::from([(5, 1)]);
         for class in [
@@ -133,6 +158,7 @@ mod tests {
                 7,
                 "6,0,2,4,8,234;5,01,N,N,N;5,N,N,5,N,N;5,N,N,1,2,98;5,N,2,N",
                 &ids,
+                &BTreeSet::new(),
                 (3, 5),
                 1.25,
             )
@@ -158,7 +184,16 @@ mod tests {
             ("wf_trg_stuff_state", ""),
         ] {
             assert_eq!(
-                extract(class, 2, text, &BTreeMap::new(), (0, 0), 0.0).unwrap(),
+                extract(
+                    class,
+                    2,
+                    text,
+                    &BTreeMap::new(),
+                    &BTreeSet::new(),
+                    (0, 0),
+                    0.0
+                )
+                .unwrap(),
                 (text.to_owned(), Vec::new(), 0)
             );
         }
@@ -174,7 +209,16 @@ mod tests {
             "5,N,N,-2147483648,0",
         ] {
             let text = format!("5,N,0,1,1;{bad}");
-            let err = extract("wf_act_match_to_sshot", 42, &text, &ids, (1, 0), 0.0).unwrap_err();
+            let err = extract(
+                "wf_act_match_to_sshot",
+                42,
+                &text,
+                &ids,
+                &BTreeSet::new(),
+                (1, 0),
+                0.0,
+            )
+            .unwrap_err();
             assert!(err.contains("WIRED 42 snapshot row 2"));
         }
     }

@@ -40,7 +40,7 @@ impl EasyBuild {
         let active = self.mover.running()
             || self.importing.as_ref().is_some_and(|job| job.placing())
             || self.job.as_ref().is_some_and(Export::reading_wired);
-        // Keep local previews, file parsing and catalogue checks at the old pace.
+        // Keep local previews, file parsing and availability checks at the old pace.
         let ms = if active {
             self.step_ms.clamp(MIN, MAX)
         } else {

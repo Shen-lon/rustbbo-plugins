@@ -154,7 +154,7 @@ impl EasyBuild {
             )?),
             Snapshot::Indexing(index) => index,
         };
-        if !index.process_with_colors(&self.data, |id| {
+        if !index.process_with_colors(&self.mover.details, |id| {
             Furniture
                 .color(FurniId::from(id))
                 .map(crate::colors::channels)

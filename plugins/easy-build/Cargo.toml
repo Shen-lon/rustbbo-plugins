@@ -1,6 +1,6 @@
 [package]
 name = "easy-build"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2024"
 authors = ["-Shenlon"]
 publish = false
@@ -28,7 +28,6 @@ users = { en = "Use room clicks and hover targets to select, position and edit f
 crate-type = ["cdylib"]
 
 [dependencies]
-postcard = { version = "1.2", default-features = false, features = ["alloc"] }
 plugins = { git = "https://github.com/michyaraque/rustbbo.git", rev = "7c47a7307c30e64238171132356644b6906d34e7" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

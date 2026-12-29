@@ -76,8 +76,14 @@ impl Draft {
     }
 }
 impl Grid {
-    fn layout(&self, item: &Furni, color: Option<Color>) -> Preset {
+    fn layout(
+        &self,
+        item: &Furni,
+        color: Option<Color>,
+        details: &crate::preset::Details,
+    ) -> Preset {
         let mut p = Preset::default();
+        let state = crate::details::live_state(item, details);
         for row in 0..self.rows {
             for col in 0..self.columns {
                 let id = row * self.columns + col + 1;
@@ -92,7 +98,7 @@ impl Grid {
                     class_name: item.class.code.clone(),
                     name: format!("{}[{id}]", item.class.code),
                     rotation: item.direction as u8,
-                    state: Some(item.state.to_string()),
+                    state: state.map(|value| value.to_string()),
                 });
                 if let Some(color) = color {
                     let [r, g, b] = crate::colors::channels(color).map(|v| v.to_string());
@@ -139,11 +145,12 @@ impl Mover {
                 ))
                 .bold();
                 if ui.button("Preview grid").clicked() {
-                    if f.now().as_ref() != Some(f) {
+                    let Some(current) = f.now().filter(|now| same_except_state(f, now)) else {
                         self.message = "The sample changed. Select it again.".into();
                         return;
-                    }
-                    match serde_json::to_vec(&grid.layout(f, f.color())) {
+                    };
+                    let layout = grid.layout(&current, current.color(), &self.details);
+                    match serde_json::to_vec(&layout) {
                         Ok(data) => d.layout = Some(data),
                         Err(why) => self.message = why.to_string(),
                     }
@@ -173,15 +180,30 @@ mod tests {
             ..Default::default()
         };
         let grid = d.grid(&f).unwrap();
-        let p = grid.layout(&f, None);
+        let p = grid.layout(&f, None, &Default::default());
         assert_eq!(p.furni.len(), 6);
+        let protected =
+            crate::preset::Details::from([(f.id.number, crate::details::Detail::default())]);
+        assert!(
+            grid.layout(&f, None, &protected)
+                .furni
+                .iter()
+                .all(|item| item.state.is_none())
+        );
+        f.state = -1;
+        assert!(
+            grid.layout(&f, None, &Default::default())
+                .furni
+                .iter()
+                .all(|item| item.state.is_none())
+        );
         let at = &p.furni[5].location;
         assert_eq!((at.x, at.y, at.z), (2, 2, 0.5));
         assert_eq!(p.furni[5].rotation, 2);
         crate::plan::build(&p).unwrap();
         d.columns = "20".into();
         d.rows = "20".into();
-        let large = d.grid(&f).unwrap().layout(&f, None);
+        let large = d.grid(&f).unwrap().layout(&f, None, &Default::default());
         assert_eq!(large.furni.len(), 400);
         crate::plan::build(&large).unwrap();
         d.columns = "64".into();

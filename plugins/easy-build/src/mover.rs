@@ -133,6 +133,8 @@ pub(crate) struct Mover {
     helper: Option<Furni>,
     plan: Plan,
     revision: u64,
+    // The room packet cache is shared with Copy, Paste and Placing tools.
+    pub(crate) details: crate::preset::Details,
     pub(crate) terrain: Terrain,
     ghosts: BTreeMap<FurniId, (GhostId, Ghost)>,
     paints: BTreeMap<FurniId, Paint>,
@@ -305,6 +307,9 @@ impl Mover {
         self.clear_visuals();
         // The window can stay on Pick up or Save across a room change.
         *self = Self {
+            // Losing build rights resets the tools too. Only RoomLeft
+            // invalidates the room metadata used for read-only copies.
+            details: std::mem::take(&mut self.details),
             tool: self.tool,
             ..Self::default()
         };

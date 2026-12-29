@@ -1,5 +1,5 @@
 use crate::{
-    club::{Club, Offer},
+    club::Club,
     placement::{self, Placement},
     preset::{Location, Place, Preset},
 };
@@ -7,7 +7,6 @@ use plugins::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod availability;
-pub use availability::Catalog;
 
 pub const SOURCES: [&str; 4] = [
     "Inventory only",
@@ -115,7 +114,7 @@ pub enum Supply {
     Owned(OwnedFurni),
     // Only for layout items. Automatic tools always need a concrete ID.
     ByKind(FurniClass),
-    Club(Offer),
+    Club(std::rc::Rc<FurniClass>),
 }
 
 // This selects how the inventory is read. It never limits the paste.
@@ -152,7 +151,7 @@ impl Supply {
                 Placement::new(item, &owned, origin, base, helper)
             }
             Self::Owned(owned) => Placement::new(item, owned, origin, base, helper),
-            Self::Club(offer) => Placement::builder(item, offer, origin, base, helper),
+            Self::Club(class) => Placement::builder(item, class, origin, base, helper),
         }
     }
 }
@@ -253,8 +252,8 @@ impl Stock {
         {
             wanted.insert(code.to_owned());
         }
-        // Optional tools share an existing BC scan. They never count as missing
-        // furniture, require extra loans, or start a scan in inventory-only mode.
+        // Check optional tool sizes only when we already need BC. They do
+        // not reserve any slots or count as missing furniture.
         if !wanted.is_empty()
             && let Some(max) = options.spare()
         {
@@ -283,7 +282,7 @@ impl Stock {
     }
 
     // A shortage leaves the stock intact so the user can preview a subset
-    // without another inventory lookup or BC catalog scan.
+    // without another inventory lookup or BC check.
     pub fn allocate(&mut self, p: &Preset, options: Options, club: &Club) -> Result<Cart, String> {
         // Reserve scarce Club capacity for items with no inventory fallback.
         let mut cart = Cart::default();
@@ -295,7 +294,7 @@ impl Stock {
             cart.forced_missing = true;
             return Ok(cart);
         }
-        let mut offers = BTreeMap::new();
+        let mut loans_by_class = BTreeMap::new();
         let mut optional = Vec::new();
         let mut capacity = if options.source == Source::Owned {
             0
@@ -323,7 +322,7 @@ impl Stock {
                 self.quantity(code)
             };
             let short = number.saturating_sub(held);
-            let available = options.source != Source::Owned && club.offer(code).is_some();
+            let available = options.source != Source::Owned && club.class(code).is_some();
             let bc = if available { short.min(capacity) } else { 0 };
             capacity -= bc;
             if short > bc {
@@ -348,7 +347,7 @@ impl Stock {
                 }
             }
             if available {
-                offers.insert(code.clone(), bc);
+                loans_by_class.insert(code.clone(), bc);
                 if options.source == Source::PreferClub {
                     optional.push((code, number - short - pinned))
                 }
@@ -370,17 +369,17 @@ impl Stock {
         for (code, want) in optional {
             let extra = want.min(capacity);
             capacity -= extra;
-            *offers.get_mut(code).unwrap() += extra;
+            *loans_by_class.get_mut(code).unwrap() += extra;
         }
         let mut pick = |code: &str, tool: bool| -> Result<Supply, String> {
             if (tool || !cart.forced.contains(code))
-                && let Some(n) = offers.get_mut(code)
+                && let Some(n) = loans_by_class.get_mut(code)
                 && *n > 0
             {
                 *n -= 1;
                 cart.club_count += 1;
                 return Ok(Supply::Club(
-                    club.offer(code)
+                    club.class(code)
                         .ok_or("Club item is no longer available.")?
                         .clone(),
                 ));
@@ -406,21 +405,17 @@ impl Stock {
                 .map(Supply::Owned)
                 .ok_or_else(|| format!("Missing {code}. Refresh inventory."))
         };
-        let mut class_sizes = BTreeMap::new();
         for item in &p.furni {
             let src = pick(&item.class_name, false)?;
-            let (width, length) = match src.owned_class() {
-                Some(class) => (class.width.max(1), class.length.max(1)),
-                None => *class_sizes
-                    .entry(item.class_name.clone())
-                    .or_insert_with(|| {
-                        Furniture
-                            .class_named(&item.class_name)
-                            .map(|c| (c.width.max(1), c.length.max(1)))
-                            .unwrap_or((1, 1))
-                    }),
+            let class = match &src {
+                Supply::Owned(f) => &f.class,
+                Supply::ByKind(c) => c,
+                Supply::Club(c) => c.as_ref(),
             };
-            cart.sizes.push((i32::from(width), i32::from(length)));
+            cart.sizes.push((
+                i32::from(class.width.max(1)),
+                i32::from(class.length.max(1)),
+            ));
             cart.items.push(src);
         }
         if let Some(code) = options.spare() {
@@ -487,9 +482,9 @@ impl Cart {
         for item in &mut self.items {
             if let Some(class) = item.owned_class()
                 && !self.forced.contains(&class.code)
-                && let Some(offer) = club.offer(&class.code)
+                && let Some(lent) = club.class(&class.code)
             {
-                *item = Supply::Club(offer.clone());
+                *item = Supply::Club(lent.clone());
                 self.club_count += 1;
                 self.own_count -= 1;
                 break;

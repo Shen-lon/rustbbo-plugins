@@ -33,7 +33,7 @@ impl Batch {
         })
     }
 
-    fn advance(&mut self) -> Result<bool, String> {
+    fn advance(&mut self, details: &crate::preset::Details) -> Result<bool, String> {
         let info = Room
             .info()
             .filter(|r| r.id == self.room && r.can_build())
@@ -43,6 +43,18 @@ impl Batch {
         }
         let original = &self.items[self.done];
         let current = original.now();
+        if let Action::Set("@state", wanted) = self.action
+            && let Some(f) = &current
+            && same_except_state(original, f)
+            && (wanted < 0
+                || original.state < 0
+                || crate::details::live_state(f, details).is_none())
+        {
+            self.waiting = None;
+            self.done += 1;
+            self.skipped += 1;
+            return Ok(self.done == self.items.len());
+        }
         let now = Clock.open_for();
         if let Some(sent) = self.waiting {
             let confirmed = match self.action {
@@ -71,12 +83,12 @@ impl Batch {
                 return Ok(true);
             }
             // The acknowledgement did not send anything. Start at most one more request.
-            return self.advance();
+            return self.advance(details);
         }
         let f = current
             .filter(|f| match self.action {
-                Action::Pickup => same_except_state(original, f),
-                Action::Set(..) => f == original,
+                Action::Set("@state", _) => f == original,
+                _ => same_except_state(original, f),
             })
             .ok_or("A selected item changed. Select again.")?;
         let actor = Me.about().ok_or("Check room building rights.")?.id;
@@ -287,7 +299,7 @@ impl Mover {
         if batch.pause.is_some() {
             return;
         }
-        let message = match batch.advance() {
+        let message = match batch.advance(&self.details) {
             Ok(false) => return,
             Ok(true) if batch.skipped != 0 => format!(
                 "{} confirmed, {} skipped.",

@@ -45,10 +45,7 @@ fn validate_place(f: &Place) -> Result<(), String> {
     if f.rotation > 7 {
         return Err(format!("Invalid rotation on saved ID {}.", f.id));
     }
-    if f.state
-        .as_deref()
-        .is_some_and(|s| s.parse::<i32>().is_err())
-    {
+    if f.saved_state().is_err() {
         return Err(format!("Invalid numeric state on saved ID {}.", f.id));
     }
     Ok(())

@@ -1,9 +1,6 @@
 //! One inventory placement at a time. Inventory IDs are not necessarily the
 //! IDs assigned in the room. Never infer one from the sign of the other.
-use crate::{
-    club::Offer,
-    preset::{Kind, Place},
-};
+use crate::preset::{Kind, Place};
 use plugins::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod change;
 mod drop;
 mod extras;
-pub(crate) use drop::Placement;
+pub(crate) use drop::{BatchContext, Placement};
 #[cfg(test)]
 use extras::advertisement;
 pub(crate) use extras::{apply_extras, saved_rgb};

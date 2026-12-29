@@ -14,6 +14,8 @@ Ezbuilder follows your hotel language and supports English, Spanish, Portuguese,
 
 WIRED inspection rights let you read the WIRED setup when copying. **Keep outside links** preserves WIRED links to furniture outside the preset in the original room. In another room, Ezbuilder automatically skips those links and shows a note in the preview. Your saved preset and Library setting stay unchanged.
 
+Ezbuilder ignores protected and negative furniture states when copying, pasting, duplicating, moving and replacing items. This also applies to grids, WIRED snapshots and Placing tools. State 0 is valid for editable items. Height, rotation and color still apply. **Force state** stays on for the next editable item.
+
 Paste and Duplicate use the saved furniture states. To set states directly, turn on **Settings → WIRED Inspect**. This requires WIRED editing rights and the room's `@state` variable. The setting starts off and resets when you leave the room.
 
 If a trigger or WIRED setup pauses, fix the problem in the room, close the WIRED editor and choose **Retry** to continue from that step. Some links require matching variables and add-ons in the destination room.
@@ -58,6 +60,12 @@ Ezbuilder highlights up to 5,000 selected pieces. If the selection is too scatte
 
 New installations start with **Prefer Builders' Club**. Ezbuilder uses inventory when BC cannot supply a piece. Updates keep your saved choice. You can change it under **Settings → Furniture source**. Automatic stacking defaults to a 4 × 4 tile. Keep a spare available and leave space for it.
 
+Ezbuilder asks Rustbbo which furniture the connected hotel can lend in the current room. It uses the class code saved in the preset, so a block exported on Habbo.com can use the local Builders’ Club offer on Habbo.fr. This works for Paste, Duplicate, Replace and automatic stack tiles. You can leave the BC catalog closed.
+
+Open **Advanced information** to see how many pieces will come from each source. With **Prefer Builders' Club**, Ezbuilder reserves free BC slots for pieces you cannot supply yourself first. For example, if you need 10 identical blocks, own 3 and have 5 free BC slots, the preview lists **2 missing**. With **Builders' Club only**, it lists **5 missing** unless you force that type to come from inventory.
+
+If the preview says **BC allowance unconfirmed**, the hotel has yet to confirm your usage or limit. The BC total is an estimate. Check your inventory, room rights and BC allowance, then use **Check again** on the missing furniture screen. If a drop needs approval, answer the hotel prompt before retrying.
+
 Open a preset in **Presets → Library**. With **Prefer Builders' Club** or **Builders' Club only**, choose **Force inventory by type**. Search by class name, select the types you want to supply yourself and click **Done**. You need all copies of each selected type, even for a partial paste. Add missing items and choose **Check again**, or clear the selection. This choice applies to the current paste only.
 
 After **Paste here**, a WIRED preset may briefly show **Preparing the stack tile**. Ezbuilder tracks room changes throughout placement and state adjustments. For large inventories, it checks quantities by type and looks up each item just before placing it. You can choose **Stop pasting** during preparation.
@@ -76,7 +84,7 @@ When you open **Replace** with no selection, both **Items** and **Area** are off
 
 **Replace & pick up originals** collects each unstackable original just before placing its replacement. Ezbuilder waits for the room to confirm pickup. A failed placement can leave that spot empty. Other originals stay until Ezbuilder verifies the replacements. **Place only** keeps every original unless you confirm pickup separately.
 
-Protected pieces such as `cine_tile` keep their default state. In a mixed pattern, **Force original state** still applies to each editable piece. Turn it off to use the states you sampled.
+Protected pieces such as `cine_tile` keep their default state. With **Force original state** on, each editable piece uses the original’s state when available. If the original is protected or its state is negative, the new piece keeps its default state. Turn the option off to use the sampled states.
 
 Room owners and group admins can return Builders’ Club items through **Pick up** and **Replace & pick up originals**. Deselect other players’ personal furniture first. If pickup is blocked, Ezbuilder shows the reason.
 
@@ -125,4 +133,4 @@ If the room or building rights change, Ezbuilder stops the operation. Start agai
 
 ## Credits
 
-Created by -Shenlon from the Building Tools project with coding assistance from Codex. The icon, axis controls, key images and remove button come from that project. The author supplied both room screenshots, which show the earlier Easy Build interface. The warehouse lookup table contains Habbo furniture class, type and Builders' Club offer IDs. See the [Rustbbo license](LICENSE-rustbbo.txt) for the SDK.
+Created by -Shenlon from the Building Tools project with coding assistance from Codex. The icon, axis controls, key images and remove button come from that project. The author supplied both room screenshots, which show the earlier Easy Build interface. See the [Rustbbo license](LICENSE-rustbbo.txt) for the SDK.

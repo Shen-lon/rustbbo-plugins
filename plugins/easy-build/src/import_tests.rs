@@ -19,7 +19,7 @@ pub(crate) fn room(json: Value, classes: &[&str]) -> Client<EasyBuild> {
     // Most fixtures exercise placement without a helper. The default spare
     // and existing-tile paths have separate end-to-end cases.
     let mut c = Client::with(EasyBuild {
-        // These fixtures supply inventory without a Builders' Club catalogue.
+        // These fixtures supply furniture from inventory.
         source: "Inventory only".into(),
         stacking: supply::NATURAL.into(),
         // These rooms only supply the small helper. Defaults are tested separately.
@@ -820,8 +820,8 @@ fn copy_paste_defaults_and_folder_navigation() {
     c.open(EasyBuild::PANEL).click("Base.JSON");
     // The default checks BC first, then falls back to our inventory.
     c.wait(Duration::from_secs(8));
-    assert!(c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
-    assert!(c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
+    assert!(!c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
+    assert!(!c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
     assert!(c.click_tile((3, 4)).is_cancelled());
     c.wait(Duration::from_secs(1));
     c.open(EasyBuild::PANEL).click("Advanced information");
@@ -831,7 +831,7 @@ fn copy_paste_defaults_and_folder_navigation() {
         "{story}"
     );
     assert!(!story.contains("Choose stack tile spot"));
-    preview_only(&c, 2); // Only the two BC queries above.
+    preview_only(&c, 0);
     c.open(EasyBuild::PANEL).click("Back");
     c.when(
         || Storage.names(),
@@ -952,25 +952,27 @@ fn inventory_only_never_asks_bc_even_with_a_spare_or_after_refresh() {
 }
 
 #[test]
-fn switching_from_club_to_inventory_cancels_the_scan_and_ignores_late_replies() {
+fn switching_from_club_to_inventory_ignores_late_usage_replies() {
     let mut c = room(lamp(), &[]);
+    c.builders_lend("lamp");
+    c.when(
+        || Furniture.class_named("lamp"),
+        Some(owned(-1, "lamp").class),
+    );
     load(&mut c);
     c.forget();
     c.when(|| Inventory.is_loaded(Belongings::Furni), false);
     c.open(EasyBuild::PANEL)
         .pick("Furniture source", "Builders' Club only");
     c.wait(Duration::from_secs(2));
-    assert!(c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
+    assert!(c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
+    assert!(!c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
     c.forget();
     c.when(|| Inventory.is_loaded(Belongings::Furni), true);
     c.open(EasyBuild::PANEL)
         .pick("Furniture source", "Inventory only");
-    let mut packet = PacketIn::new(Incoming::CatalogIndex, vec![]);
-    packet.write((
-        (true, 0, 27, "warehouse", "", vec![1001], 0),
-        false,
-        "BUILDERS_CLUB",
-    ));
+    let mut packet = PacketIn::new(Incoming::BuildersClubFurniCount, vec![]);
+    packet.write(12_i32);
     c.happens(packet);
     c.wait(Duration::from_secs(9));
     c.open(EasyBuild::PANEL).click("Check again");
@@ -988,11 +990,11 @@ fn switching_from_club_to_inventory_cancels_the_scan_and_ignores_late_replies() 
         .pick("Furniture source", "Prefer inventory");
     c.wait(Duration::from_secs(2));
     assert!(c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
-    assert!(c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
+    assert!(!c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
 }
 
 #[test]
-fn club_outage_falls_back_to_inventory_only_when_permitted() {
+fn unavailable_loan_falls_back_to_inventory_only_when_permitted() {
     for (mode, fallback) in [
         ("Prefer Builders' Club", true),
         ("Builders' Club only", false),
@@ -2343,7 +2345,7 @@ fn stack_map(blocked: &[(usize, usize)]) -> PacketIn {
     PacketIn::new(Incoming::HeightMap, body)
 }
 
-fn object_policy(id: i32, policy: i32) -> PacketIn {
+pub(crate) fn object_policy(id: i32, policy: i32) -> PacketIn {
     use plugins::packets::Write;
     let mut body = Vec::new();
     (id, 3844, 7, 8, 0, "0.0", "0.0").write(&mut body);
@@ -2446,7 +2448,7 @@ fn protected_cine_tile_replaces_a_state_one_item_without_a_toggle_or_work_spot()
                 // Pictures of multiple states do not grant permission to toggle.
                 c.when(|| Furniture.states("cine_tile"), vec![0, 1]);
                 c.happens(object_policy(45, 0));
-                assert!(!c.plugin().data[&45].allows_use());
+                assert!(!c.plugin().mover.details[&45].allows_use());
             }
             c.when(|| Room.tiles(), vec![]);
             c.happens(stack_map(&[]));
@@ -3203,7 +3205,7 @@ fn replace_source_override_does_not_change_preference() {
     let p = EasyBuild::PANEL;
     c.open(p).pick("Furniture source", "Prefer Builders' Club");
     c.wait(Duration::from_secs(2));
-    assert!(c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
+    assert!(!c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
     assert_eq!(c.plugin().source, "Inventory only");
     c.open(p).click("Edit replacement");
     assert!(c.open(p).shows("Source · Inventory only"));

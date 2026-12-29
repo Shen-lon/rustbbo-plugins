@@ -28,9 +28,7 @@ impl Import {
         let mut checked = BTreeSet::new();
         let mut occupied = None;
         for (f, &size) in self.preset.furni.iter().zip(&self.cart.sizes) {
-            if f.state.as_deref().is_some_and(|s| s != "0")
-                || placement::stack_size(&f.class_name).is_some()
-            {
+            if f.preview_state() != 0 || placement::stack_size(&f.class_name).is_some() {
                 return false;
             }
             let (w, h) = placement::oriented(size, f.rotation);

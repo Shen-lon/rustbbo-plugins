@@ -1,6 +1,6 @@
 //! Confirm each placed color before collecting the original tile.
 use super::event;
-use crate::club::{Club, Product};
+use super::loan;
 use plugins::testing::Client;
 
 #[test]
@@ -34,19 +34,7 @@ fn replace_finds_a_new_bc_water_patch_even_without_an_added_event() {
     );
     c.when(|| Inventory.furni(), vec![]);
     let code = "bw_water_2";
-    let mut seed = Club::default();
-    seed.cache.status();
-    seed.cache.page(
-        8,
-        vec![Product {
-            label: code.into(),
-            type_id: 3541,
-            offer_id: 8744,
-            free: false,
-            extra: String::new(),
-        }],
-    );
-    seed.cache.save();
+    c.builders_lend(code);
     let at = (21, 43);
     let old = Furni {
         id: 44.into(),
@@ -86,6 +74,7 @@ fn replace_finds_a_new_bc_water_patch_even_without_an_added_event() {
     }
     let layout = serde_json::json!({"furni":[{"id":1,"className":code,"location":{"x":0,"y":0}}]});
     crate::import_tests::mock_preview(&mut c, &layout, at, old.height);
+    c.when(|| Furniture.class_named(code), Some(sample.class.clone()));
     c.command(":ezbuilder");
     c.open(panel).pick("Multi-select", "Items");
     c.happens(Click::new(
@@ -122,7 +111,7 @@ fn replace_finds_a_new_bc_water_patch_even_without_an_added_event() {
     c.open(panel).click("Replace & pick up originals");
     c.wait(tick);
     assert!(
-        c.did(|| Outgoing::BuildersClubPlaceRoomItem.send((8, 8744, "", 21, 43, 0, false))),
+        c.did(|| loan(code, (21, 43), plugins::prelude::Direction::North)),
         "{}",
         c.open(panel).story()
     );
@@ -158,7 +147,7 @@ fn replace_finds_a_new_bc_water_patch_even_without_an_added_event() {
     assert_eq!(
         c.done()
             .iter()
-            .filter(|s| s.contains("BuildersClubPlaceRoomItem"))
+            .filter(|s| s.contains("place_lent_at"))
             .count(),
         1
     );
@@ -210,19 +199,7 @@ fn replace_blocks(confirm_in_time: bool) {
         length: 1,
         ..Default::default()
     };
-    let mut seed = Club::default();
-    seed.cache.status();
-    seed.cache.page(
-        8,
-        vec![Product {
-            label: code.into(),
-            type_id: 19349,
-            offer_id: 35203,
-            free: true,
-            extra: String::new(),
-        }],
-    );
-    seed.cache.save();
+    c.builders_lend(code);
     let old = Furni {
         id: 44.into(),
         owner_id: 42,
@@ -316,18 +293,7 @@ fn replace_blocks(confirm_in_time: bool) {
         c.wait(tick);
         let sent = (0..4).find(|&i| {
             let n = i as i32;
-            !seen[i]
-                && c.did(|| {
-                    Outgoing::BuildersClubPlaceRoomItem.send((
-                        8,
-                        35203,
-                        "",
-                        3 + n % 2,
-                        4 + n / 2,
-                        directions[i] as i32,
-                        false,
-                    ))
-                })
+            !seen[i] && c.did(|| loan(code, (3 + n % 2, 4 + n / 2), directions[i]))
         });
         let i = sent.unwrap_or_else(|| panic!("{} {:?}", c.open(p).story(), c.done()));
         seen[i] = true;

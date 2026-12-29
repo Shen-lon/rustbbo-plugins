@@ -401,6 +401,78 @@ fn changing_an_inactive_value_preserves_the_pending_edit() {
 }
 
 #[test]
+fn brush_ignores_protected_or_negative_state_and_still_applies_height() {
+    for (policy, state) in [(0, 0), (-1, 1), (1, -1)] {
+        let mut f = lamp(40, 2, 2, 0.);
+        f.state = state;
+        let mut c = brush_client(&f, vec![0, 1, 2]);
+        c.happens(crate::import_tests::object_policy(40, policy));
+        c.open(PANEL).toggle("Force altitude").number("Z", 1.25);
+        pick(&mut c, &f);
+        c.wait(TICK);
+        assert!(!c.did(|| f.set_wired_value("@state", 2)));
+        assert!(c.did(|| f.set_wired_value("@altitude", 125)));
+        f.height = 1.25;
+        c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+        c.wait(TICK);
+        let mut w = c.open(PANEL);
+        assert!(w.is_on("Force state") && w.is_on("On click") && w.is_on("On drop"));
+    }
+}
+
+#[test]
+fn brush_rechecks_policy_before_sending_the_next_property() {
+    let mut f = lamp(43, 2, 2, 0.);
+    let mut c = brush_client(&f, vec![0, 1, 2]);
+    c.happens(crate::import_tests::object_policy(43, 1));
+    c.open(PANEL).toggle("Force altitude").number("Z", 1.25);
+    pick(&mut c, &f);
+    c.wait(TICK);
+    assert!(c.did(|| f.set_wired_value("@altitude", 125)));
+    f.height = 1.25;
+    c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+    c.happens(crate::import_tests::object_policy(43, 0));
+    c.wait(Duration::from_secs(1));
+    assert!(!c.did(|| f.set_wired_value("@state", 2)));
+    assert!(c.open(PANEL).is_on("Force state"));
+    assert!(!c.plugin().tool.busy());
+}
+
+#[test]
+fn batch_state_skips_protected_and_negative_items_and_continues() {
+    let protected = lamp(1, 2, 2, 0.);
+    let mut negative = lamp(2, 3, 2, 0.);
+    negative.state = -1;
+    let valid = lamp(3, 4, 2, 0.);
+    let items = [protected, negative, valid];
+    let mut c = room(&items);
+    c.when(|| Wired.can_edit(), true);
+    c.when(
+        || Wired.variables(),
+        vec![WiredVariable {
+            name: "@state".into(),
+            holder: Holder::Furni,
+            has_value: true,
+        }],
+    );
+    start(&mut c);
+    c.happens(crate::import_tests::object_policy(1, 0));
+    c.happens(crate::import_tests::object_policy(3, 1));
+    for f in &items {
+        pick(&mut c, f);
+    }
+    c.open(PANEL)
+        .click("Expand tools")
+        .click("Set state")
+        .write("State number", "2")
+        .click("Apply to selection");
+    c.wait(Duration::from_secs(1));
+    assert!(!c.did(|| items[0].set_wired_value("@state", 2)));
+    assert!(!c.did(|| items[1].set_wired_value("@state", 2)));
+    assert!(c.did(|| items[2].set_wired_value("@state", 2)));
+}
+
+#[test]
 fn brush_skips_unavailable_state_but_keeps_both_triggers_and_height() {
     let mut f = lamp(40, 2, 2, 0.);
     let mut c = brush_client(&f, vec![0, 1, 3]);

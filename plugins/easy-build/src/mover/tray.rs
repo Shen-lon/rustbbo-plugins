@@ -52,9 +52,10 @@ impl Mover {
             } else {
                 &f.class.name
             };
+            let state = crate::details::live_state(f, &self.details);
             let look = FurniLook {
                 direction: Some(f.direction),
-                state: Some(f.state),
+                state,
                 color: if code.contains("recolorable") {
                     f.color()
                 } else {
@@ -81,12 +82,11 @@ impl Mover {
                     ui.text(format!("X {}    Y {}    Z {:.2}", t.x, t.y, f.height))
                         .centred();
                 }
-                ui.text(format!(
-                    "Rotation {}    State {}",
-                    f.direction as u8, f.state
-                ))
-                .small()
-                .centred();
+                let label = match state {
+                    Some(value) => format!("Rotation {}    State {value}", f.direction as u8),
+                    None => format!("Rotation {}", f.direction as u8),
+                };
+                ui.text(label).small().centred();
                 ui.text(format!("ID {}", f.id.number)).small().centred();
                 ui.grid(2, |ui| {
                     if ui

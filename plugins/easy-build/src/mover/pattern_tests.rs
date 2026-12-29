@@ -12,38 +12,23 @@ fn protected_samples_omit_state_in_both_modes_beside_an_editable_sample() {
     for f in [&fixed, &editable] {
         c.when(|| Furniture.color(f.id), None);
     }
-    let details = crate::preset::Details::from([
-        (
-            2,
-            crate::details::Detail {
-                id: 2,
-                usage_policy: 0,
-                ..Default::default()
-            },
-        ),
-        (
-            3,
-            crate::details::Detail {
-                id: 3,
-                usage_policy: 1,
-                ..Default::default()
-            },
-        ),
-    ]);
+    c.happens(crate::import_tests::object_policy(2, 0));
+    c.happens(crate::import_tests::object_policy(3, 1));
     start(&mut c);
     pick(&mut c, &old);
     let panel = EasyBuild::PANEL;
     c.open(panel).click("nav_replace").click("Pick area");
     c.click_tile((7, 8));
     c.click_tile((8, 8));
-    for expected in ["1", "0"] {
-        let job = c.plugin().mover.replacement(&details).unwrap();
+    for (policy, expected) in [(1, Some("1")), (1, Some("0")), (0, None), (0, Some("0"))] {
+        c.happens(crate::import_tests::object_policy(1, policy));
+        let job = c.plugin().mover.replacement().unwrap();
         let data: serde_json::Value = serde_json::from_slice(&job.bytes).unwrap();
         let pieces = data["furni"].as_array().unwrap();
         assert_eq!(pieces.len(), 2);
         assert_eq!(pieces[0]["className"], "cine_tile");
         assert!(pieces[0].get("state").is_none());
-        assert_eq!(pieces[1]["state"], expected);
+        assert_eq!(pieces[1]["state"].as_str(), expected);
         c.open(panel).toggle("Force original state");
     }
 }
@@ -116,7 +101,7 @@ fn replace_four_bc_blocks_preserves_the_sample_in_area_and_item_modes() {
     c.click_tile((12, 13));
     c.click_tile((7, 8));
     assert!(c.open(panel).shows("Anchor (9, 10)"));
-    let job = c.plugin().mover.replacement(&c.plugin().data).unwrap();
+    let job = c.plugin().mover.replacement().unwrap();
     assert_eq!(job.origin, tile.tile.unwrap());
     let data: crate::preset::Preset = serde_json::from_slice(&job.bytes).unwrap();
     assert_eq!(data.furni.len(), 4);
@@ -139,16 +124,9 @@ fn replace_four_bc_blocks_preserves_the_sample_in_area_and_item_modes() {
     for i in [3, 0, 2, 1] {
         pick(&mut c, &samples[i]);
     }
-    assert_eq!(
-        c.plugin()
-            .mover
-            .replacement(&c.plugin().data)
-            .unwrap()
-            .bytes,
-        job.bytes
-    );
+    assert_eq!(c.plugin().mover.replacement().unwrap().bytes, job.bytes);
     c.open(panel).toggle("Force original state");
-    let other = c.plugin().mover.replacement(&c.plugin().data).unwrap();
+    let other = c.plugin().mover.replacement().unwrap();
     let data: crate::preset::Preset = serde_json::from_slice(&other.bytes).unwrap();
     assert_eq!(
         data.furni
@@ -174,14 +152,7 @@ fn replace_four_bc_blocks_preserves_the_sample_in_area_and_item_modes() {
     }
     assert!(!c.did(|| Furniture.pick_up(tile.id)));
     c.open(panel).click("Edit replacement");
-    assert_eq!(
-        c.plugin()
-            .mover
-            .replacement(&c.plugin().data)
-            .unwrap()
-            .bytes,
-        other.bytes
-    );
+    assert_eq!(c.plugin().mover.replacement().unwrap().bytes, other.bytes);
 }
 
 #[test]
@@ -203,7 +174,7 @@ fn replace_sparse_pattern_reanchors_when_a_piece_is_removed() {
     pick(&mut c, &items[1]);
     pick(&mut c, &items[2]);
     // The corner (6,6) is empty. Neither same-type sample is an original.
-    let job = c.plugin().mover.replacement(&c.plugin().data).unwrap();
+    let job = c.plugin().mover.replacement().unwrap();
     assert_eq!(job.originals, [items[0].clone()]);
     assert_eq!(job.origin, (1, 1).into());
     let data: crate::preset::Preset = serde_json::from_slice(&job.bytes).unwrap();
@@ -215,7 +186,7 @@ fn replace_sparse_pattern_reanchors_when_a_piece_is_removed() {
         [(2, 0, 3.5), (0, 2, 3.)]
     );
     pick(&mut c, &items[2]);
-    let job = c.plugin().mover.replacement(&c.plugin().data).unwrap();
+    let job = c.plugin().mover.replacement().unwrap();
     let data: crate::preset::Preset = serde_json::from_slice(&job.bytes).unwrap();
     let at = &data.furni[0].location;
     assert_eq!((at.x, at.y, at.z), (0, 0, 3.));

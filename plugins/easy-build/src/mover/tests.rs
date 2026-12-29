@@ -568,7 +568,7 @@ fn runner_waits_for_confirmation_then_returns_the_helper() {
         height: 1.,
     }];
     let t = Terrain::default();
-    let tick = |r: &mut Run| r.tick(&selected, &steps, &t);
+    let tick = |r: &mut Run| r.tick(&selected, &steps, &t, &Default::default());
     assert!(tick(&mut run).is_none());
     assert!(c.did(|| h.move_to((5, 4))));
     h.tile = Some((5, 4).into());
@@ -606,9 +606,12 @@ fn rejection_stops_remaining_moves() {
     .unwrap()
     .moves;
     let mut run = Run::new(2, None).unwrap();
-    run.tick(&selected, &steps, &t);
+    run.tick(&selected, &steps, &t, &Default::default());
     c.wait(Duration::from_secs(7));
-    assert!(run.tick(&selected, &steps, &t).is_none());
+    assert!(
+        run.tick(&selected, &steps, &t, &Default::default())
+            .is_none()
+    );
     assert!(run.pause.as_deref().unwrap().contains("wasn't confirmed"));
     assert!(!c.did(|| items[1].move_to((4, 5))));
 }
@@ -1759,11 +1762,11 @@ fn z_only_move_waits_for_the_actual_one_centimetre_room_update() {
     }];
     let mut r = Run::new(1, None).unwrap();
     let t = Terrain::default();
-    assert!(r.tick(&selected, &steps, &t).is_none());
-    assert!(r.tick(&selected, &steps, &t).is_none());
+    assert!(r.tick(&selected, &steps, &t, &Default::default()).is_none());
+    assert!(r.tick(&selected, &steps, &t, &Default::default()).is_none());
     assert_eq!(r.done, 0);
     c.when(|| Furniture.with_id(4.into()), Some(lamp(4, 5, 6, 1.01)));
-    assert!(r.tick(&selected, &steps, &t).is_some());
+    assert!(r.tick(&selected, &steps, &t, &Default::default()).is_some());
     assert_eq!(r.done, 1);
 }
 
@@ -2235,6 +2238,33 @@ fn move_rolls_directly_onto_bare_floor_and_delays_the_spare_until_state_matches(
 }
 
 #[test]
+fn moving_a_roller_ignores_protected_and_negative_states() {
+    for (policy, before, after) in [(0, 1, 0), (1, -1, 0), (1, 1, -1)] {
+        let mut f = lamp(1, 3, 4, 0.);
+        f.class.code = "hc_rllr".into();
+        f.state = before;
+        let mut c = room(std::slice::from_ref(&f));
+        c.happens(crate::import_tests::object_policy(1, policy));
+        preview(&mut c, &f, (4, 4), 0.);
+        start(&mut c);
+        pick(&mut c, &f);
+        c.open(EasyBuild::PANEL)
+            .click("Adjust position")
+            .slide("X", 1);
+        c.open(EasyBuild::PANEL).click("Move here");
+        c.wait(TICK);
+        assert!(c.did(|| f.move_to((4, 4))));
+        f.tile = Some((4, 4).into());
+        f.state = after;
+        c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+        c.when(|| Furniture.all(), vec![f.clone()]);
+        c.wait(Duration::from_secs(1));
+        assert!(!c.did(|| Furniture.use_it(f.id)));
+        assert!(!c.plugin().mover.running());
+    }
+}
+
+#[test]
 fn unstackable_move_rechecks_empty_ground_even_for_a_zero_height_rug() {
     let mut roller = lamp(1, 3, 4, 0.);
     roller.class.code = "hc_rllr".into();
@@ -2466,6 +2496,12 @@ fn move_follows_natural_stacking_and_club_only_ignores_inventory() {
             )
             .click("Done");
         c.when(|| Inventory.is_loaded(Belongings::Furni), false);
+        let code = crate::supply::DEFAULT_STACK;
+        c.builders_lend(code);
+        c.when(
+            || Furniture.class_named(code),
+            Some(crate::import_tests::owned(-1, code).class),
+        );
         c.happens(map());
         preview(&mut c, &f, (4, 4), 0.);
         start(&mut c);
@@ -2475,8 +2511,9 @@ fn move_follows_natural_stacking_and_club_only_ignores_inventory() {
         c.open(panel).click("Move here");
         c.say_yes();
         c.wait(Duration::from_secs(1));
+        assert!(!c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
         assert_eq!(
-            c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")),
+            c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())),
             !natural
         );
         assert_eq!(c.did(|| f.move_to((4, 4))), natural);
@@ -2924,7 +2961,7 @@ fn lab_ui_replace_area_pattern_hides_only_matching_originals() {
         assert!(PATTERN.tint.is_some());
     }
     assert_eq!(c.plugin().mover.paints.len(), 5);
-    let job = c.plugin().mover.replacement(&c.plugin().data).unwrap();
+    let job = c.plugin().mover.replacement().unwrap();
     assert_eq!(job.originals, [items[0].clone()]);
     assert_eq!(job.origin, Tile::from((2, 2)));
     let data: crate::preset::Preset = serde_json::from_slice(&job.bytes).unwrap();
@@ -2966,11 +3003,7 @@ fn lab_ui_replace_area_pattern_hides_only_matching_originals() {
     assert!(clears(&c) > before);
     assert!(c.open(panel).story().contains("4 per original"));
     assert_eq!(
-        c.plugin()
-            .mover
-            .replacement(&c.plugin().data)
-            .unwrap()
-            .originals,
+        c.plugin().mover.replacement().unwrap().originals,
         job.originals
     );
     c.open(panel).click("Preview replacements");
@@ -3077,21 +3110,17 @@ fn lab_ui_replace_empty_selection_never_falls_back_to_room() {
     pick(&mut c, &items[0]);
     c.open(p).click("Pick items");
     pick(&mut c, &items[1]);
-    assert!(c.plugin().mover.replacement(&c.plugin().data).is_err());
+    assert!(c.plugin().mover.replacement().is_err());
     c.open(p).pick("Replace in", "Items");
     pick(&mut c, &items[0]);
     assert_eq!(
-        c.plugin()
-            .mover
-            .replacement(&c.plugin().data)
-            .unwrap()
-            .originals,
+        c.plugin().mover.replacement().unwrap().originals,
         [items[0].clone()]
     );
     c.open(p).pick("Replace in", "Area");
     c.click_tile((8, 8));
     c.click_tile((9, 9));
-    assert!(c.plugin().mover.replacement(&c.plugin().data).is_err());
+    assert!(c.plugin().mover.replacement().is_err());
     c.open(p).click("Preview replacements");
     assert!(c.plugin().importing.is_none());
 }
@@ -3135,7 +3164,7 @@ fn lab_ui_replace_room_keeps_sample_rotation_and_color_at_each_original_height()
     for f in &items[2..] {
         pick(&mut c, f);
     }
-    let job = c.plugin().mover.replacement(&c.plugin().data).unwrap();
+    let job = c.plugin().mover.replacement().unwrap();
     let data: crate::preset::Preset = serde_json::from_slice(&job.bytes).unwrap();
     assert_eq!(job.origin, Tile::from((2, 3)));
     assert_eq!(
@@ -3215,7 +3244,7 @@ fn lab_ui_replacement_picker_prepares_two_ghosts_at_source_height() {
     for f in &items[1..] {
         pick(&mut c, f);
     }
-    let job = c.plugin().mover.replacement(&c.plugin().data).unwrap();
+    let job = c.plugin().mover.replacement().unwrap();
     let data: crate::preset::Preset = serde_json::from_slice(&job.bytes).unwrap();
     assert_eq!(job.origin, Tile::from((3, 3)));
     assert_eq!(data.furni.len(), 2);
@@ -3634,7 +3663,7 @@ fn failed_helper_return_waits_for_a_decision_then_can_be_left_in_place() {
         height: 1.,
     }];
     let t = Terrain::default();
-    let tick = |r: &mut Run| r.tick(&selected, &steps, &t);
+    let tick = |r: &mut Run| r.tick(&selected, &steps, &t, &Default::default());
     assert!(tick(&mut run).is_none());
     assert!(c.did(|| h.move_to((5, 4))));
     h.tile = Some((5, 4).into());

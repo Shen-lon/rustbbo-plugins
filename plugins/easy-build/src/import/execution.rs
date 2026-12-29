@@ -129,7 +129,14 @@ impl Import {
                 return Err("Originals changed. Select again.".into());
             }
         }
-        if self.wired_states && !crate::inspect::available("@state") {
+        if self.wired_states
+            && self
+                .preset
+                .furni
+                .iter()
+                .any(|f| matches!(f.saved_state(), Ok(Some(_))))
+            && !crate::inspect::available("@state")
+        {
             return Err("WIRED @state unavailable. Turn off WIRED Inspect in Settings.".into());
         }
         Ok(())
@@ -211,7 +218,7 @@ impl Import {
             return Err("Review the pending colors first.".into());
         }
         let groups = run
-            .verified_replacements(&self.preset, job)
+            .verified_replacements(&self.preset, job, &mover.details)
             .ok_or("Items changed or missing. Check the room before retrying pickup.")?;
         mover.pickup_originals(job, groups)
     }
@@ -458,7 +465,7 @@ impl Import {
         Ok(())
     }
 
-    pub(super) fn advance_run(&mut self) -> Result<(), String> {
+    pub(super) fn advance_run(&mut self, details: &crate::preset::Details) -> Result<(), String> {
         let run = self.run.as_mut().unwrap();
         if run.paused.is_some() && run.review(&self.recipe, &self.preset).is_some() {
             return Ok(());
@@ -520,7 +527,7 @@ impl Import {
         {
             return Ok(());
         }
-        if run.tick(&self.preset, &self.recipe, &self.cart.items)? {
+        if run.tick_with_details(&self.preset, &self.recipe, &self.cart.items, details)? {
             let stopped = run.stopping;
             self.finish(stopped)
         }

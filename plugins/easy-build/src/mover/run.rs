@@ -9,7 +9,7 @@ pub(super) struct Run {
     pub stop: bool,
     helper: Option<Helper>,
     // Deadline and the real state at dispatch, independent of the frozen ghost.
-    waiting: Option<(Duration, i32)>,
+    waiting: Option<(Duration, Option<i32>)>,
     settling: Option<Duration>,
     state: Option<placement::StateChange>,
     pub(super) restoring: bool,
@@ -94,13 +94,14 @@ impl Run {
         selected: &Selection,
         steps: &[Step],
         terrain: &Terrain,
+        details: &crate::preset::Details,
     ) -> Option<String> {
         if self.pause.is_some() && !self.stop {
             return None;
         }
         let now = Clock.open_for();
         if !self.restoring {
-            match self.advance(selected, steps, terrain, now) {
+            match self.advance(selected, steps, terrain, details, now) {
                 Ok(false) => return None,
                 Ok(true) => {}
                 Err(why) if !self.stop => {
@@ -146,6 +147,7 @@ impl Run {
         selected: &Selection,
         steps: &[Step],
         terrain: &Terrain,
+        details: &crate::preset::Details,
         now: Duration,
     ) -> Result<bool, String> {
         let Some(step) = steps.get(self.done) else {
@@ -166,10 +168,19 @@ impl Run {
                 && super::same_level(f.height, step.height)
             {
                 if placement::floor_first(&before.class.code) && !self.stop {
-                    if self.state.is_none() && f.state != sent_state {
+                    let current = crate::details::live_state(&f, details);
+                    if current.is_none()
+                        && let Some(change) = &mut self.state
+                    {
+                        change.stop();
+                    }
+                    if self.state.is_none()
+                        && let Some(wanted) = sent_state
+                        && current.is_some_and(|value| value != wanted)
+                    {
                         self.state = Some(placement::StateChange::on_floor(
                             &f,
-                            sent_state,
+                            wanted,
                             step.tile,
                             f.height,
                             f.direction,
@@ -252,7 +263,10 @@ impl Run {
         }
         self.settling = None;
         Furniture.move_to(f.id, step.tile, step.direction);
-        self.waiting = Some((now + Duration::from_secs(6), f.state));
+        self.waiting = Some((
+            now + Duration::from_secs(6),
+            crate::details::live_state(&f, details),
+        ));
         Ok(false)
     }
 }

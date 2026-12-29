@@ -6,12 +6,11 @@ const FOUR: &str = "tile_stackmagic4x4";
 
 #[test]
 fn prefer_club_keeps_four_by_four_after_floor_reload_with_only_two_in_inventory() {
-    use plugins::packets::Write;
-    const BC: &str = "BUILDERS_CLUB";
     let mut save = lamp();
     save["floorplan"] = json!({"map":SAVED_MAP,"origin":[3,4]});
     let mut c = room(save, &["lamp", "tile_stackmagic2"]);
     c.builders_lend(FOUR);
+    c.when(|| Furniture.class_named(FOUR), Some(owned(-2, FOUR).class));
     c.open(EasyBuild::PANEL)
         .click("Settings")
         .pick("Furniture source", "Prefer Builders' Club")
@@ -19,23 +18,9 @@ fn prefer_club_keeps_four_by_four_after_floor_reload_with_only_two_in_inventory(
         .pick("Stack tile size", "4 × 4")
         .click("Done");
     load(&mut c);
-    assert!(c.did(|| Outgoing::GetCatalogIndex.send(BC)));
-    let mut index = vec![];
-    (false, 0, -1, "root", "", 0, 1).write(&mut index);
-    (true, 0, 8, "floor", "", vec![23863, 12691], 0).write(&mut index);
-    (false, BC).write(&mut index);
-    c.happens(PacketIn::new(Incoming::CatalogIndex, index));
-    c.wait(Duration::from_secs(1));
-    let mut page = vec![];
-    (8, BC, "default_3x3", 0, 0, 2).write(&mut page);
-    for (offer, code, kind) in [(23863, FOUR, 12104), (12691, "tile_stackmagic2", 5181)] {
-        (offer, code, false, 0, 0, 0, 0, false).write(&mut page);
-        1i32.write(&mut page);
-        ("s", kind, "", 1, false).write(&mut page);
-        (0, false, false, "").write(&mut page);
-    }
-    (-1, false).write(&mut page);
-    c.happens(PacketIn::new(Incoming::CatalogPage, page));
+    assert!(c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
+    assert!(!c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
+    c.wait(Duration::from_secs(2));
     c.wait(Duration::from_secs(1));
     c.open(EasyBuild::PANEL).click("Apply floorplan and paste");
     assert!(c.did(|| Outgoing::UpdateFloorProperties.send(PAD_MAP)));

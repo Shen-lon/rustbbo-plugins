@@ -224,7 +224,7 @@ impl Draft {
             Pick::Off => return None,
         })
     }
-    fn slots(&mut self, ui: &mut Ui) {
+    fn slots(&mut self, ui: &mut Ui, details: &Details) {
         let Some((origin, z)) = self.origin() else {
             return;
         };
@@ -264,14 +264,18 @@ impl Draft {
                         continue;
                     }
                     let tip = format!(
-                        "{}   X {:+}  Y {:+}  Z {:+.2}   Rot {}   State {}{}   Right-click to remove",
+                        "{}   X {:+}  Y {:+}  Z {:+.2}   Rot {}{}{}   Right-click to remove",
                         p.name,
                         dx,
                         dy,
                         p.height - z,
                         p.direction as u8,
-                        p.state,
-                        p.color.map(|c| format!("   #{:06X}", c.number())).unwrap_or_default()
+                        crate::details::usable_state(p.state, details.get(&p.id.number))
+                            .map(|s| format!("   State {s}"))
+                            .unwrap_or_default(),
+                        p.color
+                            .map(|c| format!("   #{:06X}", c.number()))
+                            .unwrap_or_default()
                     );
                     let touch = ui
                         .slot(index as u32 + 1)
@@ -564,7 +568,7 @@ impl Mover {
             });
         }
         if !d.pieces.is_empty() {
-            d.slots(ui);
+            d.slots(ui, &self.details);
         }
         if !d.note.is_empty() {
             ui.text(&d.note).small();
@@ -582,12 +586,12 @@ impl Mover {
             self.edit.draft.preview_requested = true;
         }
     }
-    pub(crate) fn take_replacement(&mut self, details: &Details) -> Option<Replacement> {
+    pub(crate) fn take_replacement(&mut self) -> Option<Replacement> {
         if !std::mem::take(&mut self.edit.draft.preview_requested) {
             return None;
         }
         self.edit.draft.note.clear();
-        match self.replacement(details) {
+        match self.replacement() {
             Ok(job) => Some(job),
             Err(why) => {
                 self.edit.draft.note = why;
@@ -595,7 +599,8 @@ impl Mover {
             }
         }
     }
-    pub(super) fn replacement(&self, details: &Details) -> Result<Replacement, String> {
+    pub(super) fn replacement(&self) -> Result<Replacement, String> {
+        let details = &self.details;
         let d = &self.edit.draft;
         let code = d.source.trim();
         let whole = d.whole;
@@ -618,11 +623,14 @@ impl Mover {
             return Err("Choose at most 5000 replacement pieces.".into());
         }
         let (anchor, base) = d.origin().ok_or("Pick replacement items or an area.")?;
-        // Check the sample, not the original. Force original state only
-        // chooses a value for a piece that can actually be used.
+        // The sample must accept state changes in either mode. A forced
+        // state also needs a readable original.
         let editable: Vec<_> = pieces
             .iter()
             .map(|piece| {
+                if live.get(&piece.id).is_some_and(|f| f.state < 0) {
+                    return false;
+                }
                 let detail = details.get(&piece.id.number);
                 crate::preset::has_state(piece.state, detail)
                     || (detail.is_none()
@@ -637,9 +645,11 @@ impl Mover {
             y: i32::MAX,
         };
         for f in &originals {
-            if live.get(&f.id).is_none_or(|now| !same_except_state(f, now)) {
-                return Err("The originals changed. Select them again.".into());
-            }
+            let now = live
+                .get(&f.id)
+                .filter(|now| same_except_state(f, now))
+                .ok_or("The originals changed. Select them again.")?;
+            let original_state = crate::details::live_state(now, details);
             let tile = f.tile.ok_or("Choose floor furniture.")?;
             for (piece, &can_set_state) in pieces.iter().zip(&editable) {
                 // The original always occupies the anchor. An offset piece
@@ -664,13 +674,12 @@ impl Mover {
                     name: format!("{}[{id}]", piece.code),
                     class_name: piece.code.clone(),
                     rotation: piece.direction as u8,
-                    state: {
-                        let value = if d.force_original_state {
-                            f.state
-                        } else {
-                            piece.state
-                        };
-                        (can_set_state && value >= 0).then(|| value.to_string())
+                    state: if !can_set_state {
+                        None
+                    } else if d.force_original_state {
+                        original_state.map(|value| value.to_string())
+                    } else {
+                        Some(piece.state.to_string())
                     },
                     location: Location { x, y, z },
                 });

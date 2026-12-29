@@ -30,7 +30,7 @@ impl Scan {
     }
 
     fn filter_owned(&mut self, kit: &Kit) {
-        // Consider the cart's spare last so it never overrides a preferred BC offer.
+        // Consider the cart's spare last so it never overrides a preferred BC loan.
         for f in std::mem::take(&mut self.owned)
             .into_iter()
             .chain(self.primary.take())
@@ -70,8 +70,8 @@ impl Kit {
         kit.loans = club.remaining().unwrap_or(usize::MAX).saturating_sub(loans);
         if options.source != Source::Owned && kit.loans > 0 {
             for code in sizes(max) {
-                if let Some(offer) = club.offer(code) {
-                    kit.offers.insert(code.into(), offer.clone());
+                if let Some(class) = club.class(code) {
+                    kit.lendable.insert(code.into(), class.clone());
                 }
             }
         }
@@ -148,12 +148,10 @@ impl Kit {
                             .is_some_and(|f| f.tile == self.home.map(|p| p.0))
                 }))
         {
-            for (name, offer) in &self.offers {
-                // A cached warehouse offer alone says nothing about whether
-                // this room can borrow one now. Apply the source preference
-                // only after checking the live client's lending rules.
+            for (name, class) in &self.lendable {
+                // Recheck lending rights when switching tools mid-job.
                 if Inventory.is_lent(name) {
-                    stock.insert(name.clone(), Supply::Club(offer.clone()));
+                    stock.insert(name.clone(), Supply::Club(class.clone()));
                 }
             }
         }
@@ -213,10 +211,8 @@ impl Kit {
                 if self.options.source == Source::PreferClub {
                     let reason = if self.loans == 0 {
                         "No free BC loan"
-                    } else if self.offers.contains_key(choice.code) {
-                        "BC stack tile unavailable here"
                     } else {
-                        "No verified BC offer"
+                        "BC stack tile unavailable here"
                     };
                     let (w, h) = choice.size;
                     Chat.notice(format!(

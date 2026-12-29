@@ -28,7 +28,7 @@ impl Import {
     }
 
     pub(super) fn update_replacement(&mut self, info: &RoomInfo, style: Style) {
-        // Inventory and catalog checks start after the complete layout has
+        // Inventory and lending checks start after the complete layout has
         // been parsed and validated. No ghost can outlive a dismissed preview.
         if !matches!(
             self.stage,

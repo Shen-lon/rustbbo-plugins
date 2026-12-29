@@ -13,10 +13,9 @@ dependencies = [
 
 [[package]]
 name = "easy-build"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "plugins",
- "postcard",
  "serde",
  "serde_bytes",
  "serde_json",

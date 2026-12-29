@@ -89,6 +89,110 @@ fn retry_after_timeout_does_not_send_another_drop() {
 }
 
 #[test]
+fn negative_import_needs_no_work_spot_and_malformed_input_still_fails() {
+    let (c, mut item, owned, f) = setup();
+    item.state = Some("invalid".into());
+    assert!(Placement::new(&item, &owned, (3, 3).into(), 1.0, None).is_err());
+    item.state = Some("-1".into());
+    assert_eq!(item.preview_state(), 0);
+    let mut p = Placement::new(&item, &owned, (3, 3).into(), 1.0, None).unwrap();
+    assert_eq!(p.step(Duration::ZERO), Ok(None));
+    assert!(c.did(|| Inventory.place_at(owned.id, (4, 3))));
+    p.added(&f);
+    p.gone(&owned);
+    assert_eq!(p.step(Duration::ZERO), Ok(Some(932)));
+    assert!(!c.did(|| Furniture.use_it(f.id)));
+}
+
+#[test]
+fn wired_inspect_never_writes_a_protected_or_negative_state() {
+    for (policy, state) in [(0, 0), (1, -1)] {
+        let (mut c, mut item, owned, mut f) = setup();
+        item.state = Some("1".into());
+        f.state = state;
+        c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+        let mut p = Placement::new(&item, &owned, (3, 3).into(), 1.0, None).unwrap();
+        p.wired_state = true;
+        assert_eq!(p.step(Duration::ZERO), Ok(None));
+        p.added(&f);
+        p.gone(&owned);
+        let details = crate::preset::Details::from([(
+            932,
+            crate::details::Detail {
+                id: 932,
+                usage_policy: policy,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(
+            p.batch_step(
+                Duration::ZERO,
+                false,
+                BatchContext {
+                    staging: None,
+                    terrain: None,
+                    prior: None,
+                    floor: &Default::default(),
+                    details: &details,
+                }
+            ),
+            Ok(Some(932))
+        );
+        assert!(!c.did(|| f.set_wired_value("@state", 1)));
+    }
+}
+
+#[test]
+fn late_policy_or_negative_live_state_returns_staged_drop_without_toggling() {
+    for (policy, state) in [(0, 0), (1, -1)] {
+        let (mut c, mut item, owned, mut f) = setup();
+        c.when(|| Room.tiles(), vec![(2, 3).into()]);
+        item.state = Some("1".into());
+        let mut p = Placement::new(&item, &owned, (3, 3).into(), 1.0, None).unwrap();
+        let now = Duration::ZERO;
+        assert_eq!(p.step(now), Ok(None));
+        assert!(c.did(|| Inventory.place_at(owned.id, (2, 3))));
+        f.tile = Some((2, 3).into());
+        f.height = 0.;
+        f.state = state;
+        c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+        p.added(&f);
+        p.gone(&owned);
+        let details = crate::preset::Details::from([(
+            932,
+            crate::details::Detail {
+                id: 932,
+                usage_policy: policy,
+                ..Default::default()
+            },
+        )]);
+        let floor = crate::space::Floor::default();
+        let step = |p: &mut Placement| {
+            p.batch_step(
+                now,
+                false,
+                BatchContext {
+                    staging: None,
+                    terrain: None,
+                    prior: None,
+                    floor: &floor,
+                    details: &details,
+                },
+            )
+        };
+        assert_eq!(step(&mut p), Ok(None));
+        assert_eq!(step(&mut p), Ok(None));
+        assert!(!c.did(|| Furniture.use_it(f.id)));
+        assert!(c.did(|| Furniture.move_to(f.id, (4, 3), Direction::North)));
+        f.tile = Some((4, 3).into());
+        f.height = 1.;
+        c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+        assert_eq!(step(&mut p), Ok(Some(932)));
+        assert_eq!(item.state.as_deref(), Some("1"));
+    }
+}
+
+#[test]
 fn no_state_click_until_confirmed_and_no_repeats_until_state_changes() {
     let (mut c, mut item, owned, mut f) = setup();
     c.when(|| Room.tiles(), vec![(2, 3).into()]);
@@ -538,12 +642,8 @@ fn retry_recovers_one_new_bc_id_excluding_the_original_and_wrong_source() {
         ..f.clone()
     };
     c.when(|| Furniture.near(at, 0), vec![old.clone()]);
-    let offer = Offer {
-        page_id: 8,
-        offer_id: 18,
-        extra: String::new(),
-        class: item.class_name.clone(),
-    };
+    c.builders_lend(&item.class_name);
+    let offer = f.class.clone();
     let mut p = Placement::builder(&item, &offer, (3, 3).into(), 1., None).unwrap();
     p.step(Duration::ZERO).unwrap();
     p.added(&old);
@@ -561,7 +661,7 @@ fn retry_recovers_one_new_bc_id_excluding_the_original_and_wrong_source() {
     assert_eq!(
         c.done()
             .iter()
-            .filter(|s| s.contains("BuildersClubPlaceRoomItem"))
+            .filter(|s| s.contains("place_lent_at"))
             .count(),
         1
     );
@@ -571,12 +671,8 @@ fn retry_recovers_one_new_bc_id_excluding_the_original_and_wrong_source() {
 fn a_room_recheck_never_chooses_between_two_new_bc_pieces() {
     let (mut c, item, _, f) = setup();
     let at = f.tile.unwrap();
-    let offer = Offer {
-        page_id: 8,
-        offer_id: 18,
-        extra: String::new(),
-        class: item.class_name.clone(),
-    };
+    c.builders_lend(&item.class_name);
+    let offer = f.class.clone();
     let mut p = Placement::builder(&item, &offer, (3, 3).into(), 1., None).unwrap();
     p.step(Duration::ZERO).unwrap();
     let a = Furni {
@@ -615,11 +711,9 @@ fn temporary_bc_tile_uses_live_offer_and_stops_waiting_after_eight_seconds() {
     let (mut c, ..) = setup();
     let code = "tile_stackmagic4x4";
     let item = crate::supply::helper_item(code).unwrap();
-    let offer = Offer {
-        page_id: 8,
-        offer_id: 23863,
-        class: code.into(),
-        extra: String::new(),
+    let offer = FurniClass {
+        code: code.into(),
+        ..Default::default()
     };
     let mut drop = Placement::builder(&item, &offer, (4, 3).into(), 1.0, None).unwrap();
     assert!(
@@ -648,7 +742,30 @@ fn temporary_bc_tile_uses_live_offer_and_stops_waiting_after_eight_seconds() {
     assert_eq!(
         c.done()
             .iter()
-            .filter(|s| s.contains("place_lent_at") || s.contains("BuildersClubPlaceRoomItem"))
+            .filter(|s| s.contains("place_lent_at"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn ordinary_bc_drop_rechecks_lending_before_sending_and_allows_retry() {
+    let (mut c, item, _, f) = setup();
+    let mut drop = Placement::builder(&item, &f.class, (3, 3).into(), 1., None).unwrap();
+    assert!(
+        drop.step(Duration::ZERO)
+            .unwrap_err()
+            .contains("BC cannot lend lamp")
+    );
+    assert!(!drop.sent());
+    assert!(!c.done().iter().any(|s| s.contains("place_lent_at")));
+    c.builders_lend(&item.class_name);
+    assert_eq!(drop.step(Duration::from_secs(1)), Ok(None));
+    assert!(drop.sent());
+    assert_eq!(
+        c.done()
+            .iter()
+            .filter(|s| s.contains("place_lent_at"))
             .count(),
         1
     );
@@ -657,17 +774,20 @@ fn temporary_bc_tile_uses_live_offer_and_stops_waiting_after_eight_seconds() {
 #[test]
 fn builders_club_waits_for_the_new_club_id_and_preserves_native_confirmation() {
     let (mut c, item, _, mut f) = setup();
-    let offer = Offer {
-        page_id: 6,
-        offer_id: 18,
-        extra: String::new(),
-        class: "lamp".into(),
-    };
+    c.builders_lend(&item.class_name);
+    let offer = f.class.clone();
     let mut p = Placement::builder(&item, &offer, (3, 3).into(), 1.0, None).unwrap();
     let now = Duration::ZERO;
     p.step(now).unwrap();
     assert!(c.did(|| {
-        Outgoing::BuildersClubPlaceRoomItem.send((6i32, 18i32, "", 4i32, 3i32, 0i32, false))
+        Inventory.place_lent_at(
+            &item.class_name,
+            (4, 3),
+            FurniLook {
+                direction: Some(Direction::North),
+                ..Default::default()
+            },
+        )
     }));
     p.added(&f);
     assert_eq!(p.step(Duration::from_secs(9)), Ok(None));
@@ -692,12 +812,8 @@ fn wrong_club_roof_height_reseats_the_confirmed_id_only_once() {
         roof.height = 0.20;
         roof.id = 2147418130.into();
         roof.owner_id = 0;
-        let offer = Offer {
-            page_id: 6,
-            offer_id: 18,
-            extra: String::new(),
-            class: item.class_name.clone(),
-        };
+        c.builders_lend(&item.class_name);
+        let offer = roof.class.clone();
         let mut tile = Furni {
             id: 88.into(),
             owner_id: 5,
@@ -714,7 +830,14 @@ fn wrong_club_roof_height_reseats_the_confirmed_id_only_once() {
         let now = Duration::ZERO;
         p.step(now).unwrap();
         assert!(c.did(|| {
-            Outgoing::BuildersClubPlaceRoomItem.send((6i32, 18i32, "", 4i32, 3i32, 4i32, false))
+            Inventory.place_lent_at(
+                &item.class_name,
+                (4, 3),
+                FurniLook {
+                    direction: Some(Direction::South),
+                    ..Default::default()
+                },
+            )
         }));
         c.when(|| Furniture.with_id(roof.id), Some(roof.clone()));
         p.added(&roof);
@@ -735,7 +858,17 @@ fn wrong_club_roof_height_reseats_the_confirmed_id_only_once() {
             roof.height = 0.;
             c.when(|| Furniture.with_id(roof.id), Some(roof.clone()));
             assert_eq!(
-                p.batch_step(now, true, None, None, None, &crate::space::Floor::default()),
+                p.batch_step(
+                    now,
+                    true,
+                    BatchContext {
+                        staging: None,
+                        terrain: None,
+                        prior: None,
+                        floor: &Default::default(),
+                        details: &Default::default()
+                    }
+                ),
                 Ok(Some(roof.id.number))
             );
         } else {
@@ -746,7 +879,7 @@ fn wrong_club_roof_height_reseats_the_confirmed_id_only_once() {
         assert_eq!(
             c.done()
                 .iter()
-                .filter(|s| s.contains("BuildersClubPlaceRoomItem"))
+                .filter(|s| s.contains("place_lent_at"))
                 .count(),
             1
         );
@@ -790,12 +923,8 @@ fn club_wall_changes_on_the_stackers_vacated_home_before_the_stacker_returns() {
     wall.class.width = 2;
     wall.class.length = 1;
     wall.tile = Some(target);
-    let offer = Offer {
-        page_id: 6,
-        offer_id: 18,
-        extra: String::new(),
-        class: item.class_name.clone(),
-    };
+    c.builders_lend(&item.class_name);
+    let offer = wall.class.clone();
     c.when(
         || Furniture.class_named(&item.class_name),
         Some(wall.class.clone()),

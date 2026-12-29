@@ -5,124 +5,25 @@ use plugins::packets::Write;
 use plugins::prelude::{FurniClass, Furniture, OwnedFurni};
 use plugins::testing::Client;
 
-#[test]
-fn catalog_notice_ui_retains_pages_until_manual_refresh_and_stays_on_one_hotel() {
-    use crate::EasyBuild;
-    use plugins::prelude::{Hotel, HotelName, Storage};
-    let mut c = Client::with(EasyBuild {
-        source: "Prefer Builders' Club".into(),
-        ..Default::default()
-    });
-    c.room_is_mine();
-    let mut seed = Club::default();
-    seed.cache.status();
-    seed.cache.page(12, vec![]);
-    seed.cache.save();
-    let key = "bc-v2-Com.cache";
-    let saved = Storage.read_bytes(key).unwrap();
-    let panel = EasyBuild::PANEL;
-    c.open(panel).click("Settings");
-    let notice = "A catalog update was announced.";
-    assert!(!c.open(panel).story().contains(notice));
-    c.happens(event(Incoming::CatalogPublished, (true, "updated")));
-    assert!(c.open(panel).story().contains(notice));
-    assert_eq!(Storage.read_bytes(key), Some(saved));
-    assert!(!c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
-    c.when(|| Hotel.name(), Some(HotelName::Fr));
-    assert!(!c.open(panel).story().contains(notice));
-    c.when(|| Hotel.name(), Some(HotelName::Com));
-    assert!(c.open(panel).story().contains(notice));
-    c.open(panel).click("Refresh BC catalog");
-    assert!(!c.open(panel).story().contains(notice));
-    assert!(Storage.read_bytes(key).is_none());
-}
-
 fn event(name: Incoming, fields: impl Write) -> PacketIn {
     let mut bytes = vec![];
     fields.write(&mut bytes);
     PacketIn::new(name, bytes)
 }
 
-fn index(kind: &str) -> PacketIn {
-    let mut body = vec![];
-    (false, 0, -1, "root", "", 0, 4).write(&mut body);
-    (false, 0, 6, "hidden", "", vec![2], 0).write(&mut body);
-    (true, 0, 7, "front", "", 0, 0).write(&mut body);
-    (true, 0, 8, "floor", "", vec![3, 4], 0).write(&mut body);
-    (true, 0, 8, "duplicate", "", vec![3, 4], 0).write(&mut body);
-    (false, kind).write(&mut body);
-    PacketIn::new(Incoming::CatalogIndex, body)
-}
-
-fn page(id: i32, kind: &str) -> PacketIn {
-    let mut body = vec![];
-    (id, kind, "default_3x3", vec!["image"], vec!["caption"], 11).write(&mut body);
-    for n in 1..=11 {
-        let code = if n == 10 { "chair" } else { "chair*4" };
-        (
-            n,
-            code,
-            n == 1,
-            i32::from(n == 2),
-            i32::from(n == 3),
-            5,
-            i32::from(n == 4),
-            false,
-        )
-            .write(&mut body);
-        let products = if n == 5 { 2 } else { 1 };
-        products.write(&mut body);
-        for _ in 0..products {
-            if n == 6 {
-                ("b", "badge").write(&mut body);
-                continue;
-            }
-            let product = if n == 7 { "i" } else { "s" };
-            let quantity = if n == 8 { 2 } else { 1 };
-            (product, 301, "variant", quantity, n == 9).write(&mut body);
-            if n == 9 {
-                (100, 50).write(&mut body);
-            }
-        }
-        (0, false, false, "").write(&mut body);
-    }
-    (-1, false).write(&mut body);
-    PacketIn::new(Incoming::CatalogPage, body)
-}
-
-#[test]
-fn only_matching_free_single_floor_offer_in_the_warehouse_is_used() {
-    let client = Client::with(crate::EasyBuild::default());
-    let mut club = Club::default();
-    club.begin(BTreeSet::from(["chair*4".to_owned()]));
-    assert!(!club.step(Duration::ZERO).unwrap());
-    assert!(client.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
-    assert!(client.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
-    club.receive(&index("NORMAL"));
-    assert!(matches!(club.scan, Scan::Index(_)));
-    club.receive(&index(WAREHOUSE));
-    assert_eq!(club.total, 2);
-    assert!(!club.step(Duration::ZERO).unwrap());
-    assert!(client.did(|| Outgoing::GetCatalogPage.send((8, -1, "BUILDERS_CLUB"))));
-    club.receive(&page(7, WAREHOUSE));
-    club.receive(&page(8, "NORMAL"));
-    assert!(matches!(club.scan, Scan::Page(8, _)));
-    club.receive(&page(8, WAREHOUSE));
-    assert!(club.step(Duration::ZERO).unwrap());
-    assert_eq!(
-        club.offer("chair*4"),
-        Some(&Offer {
-            page_id: 8,
-            offer_id: 11,
-            class: "chair*4".into(),
-            extra: "variant".into(),
-        })
+fn loan(code: &str, at: (i32, i32), direction: Direction) {
+    Inventory.place_lent_at(
+        code,
+        at,
+        FurniLook {
+            direction: Some(direction),
+            ..Default::default()
+        },
     );
-    assert!(club.offer("chair").is_none());
 }
 
 #[test]
-fn repeat_paste_uses_saved_offers_and_charges_the_confirmed_loan_once() {
+fn repeat_paste_rechecks_lending_and_charges_the_confirmed_loan_once() {
     use crate::EasyBuild;
     use plugins::prelude::{Camera, Cancel, Furni, FurniAdded, Wired, Zoom};
     let json =
@@ -143,27 +44,26 @@ fn repeat_paste_uses_saved_offers_and_charges_the_confirmed_loan_once() {
         length: 1,
         ..Default::default()
     };
-    c.when(|| Furniture.class_named("chair*4"), Some(class.clone()));
+    c.builders_lend("chair*4");
     crate::import_tests::mock_preview(&mut c, &json, (3, 4), 0.);
+    c.when(|| Furniture.class_named("chair*4"), Some(class.clone()));
     let tick = Duration::from_secs(1);
     c.open(EasyBuild::PANEL)
         .tab("Presets")
         .click("nav_library")
         .click("Last copy");
     c.wait(Duration::from_secs(3));
-    assert!(c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
+    assert!(c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
     c.happens(event(Incoming::BuildersClubSubscriptionStatus, (10, 10, 0)));
     c.happens(event(Incoming::BuildersClubFurniCount, 8));
-    c.happens(index(WAREHOUSE));
     c.wait(tick);
-    c.happens(page(8, WAREHOUSE));
     c.wait(tick);
     assert!(c.click_tile((3, 4)).is_cancelled());
     c.wait(tick);
     c.open(EasyBuild::PANEL).click("Paste here");
     assert!(c.question().is_none());
     c.wait(tick);
-    assert!(c.did(|| Outgoing::BuildersClubPlaceRoomItem.send((8, 11, "variant", 3, 4, 0, false))));
+    assert!(c.did(|| loan("chair*4", (3, 4), Direction::North)));
     let chair = Furni {
         id: (i32::MAX - 100).into(),
         class,
@@ -208,286 +108,93 @@ fn short_lived_usage_is_retired_by_a_new_loan_and_expires() {
         ..Default::default()
     };
     let codes = BTreeSet::from(["chair*4".to_owned()]);
-    club.begin(codes.clone());
-    club.step(Duration::ZERO).unwrap();
-    club.receive(&event(Incoming::BuildersClubFurniCount, 4));
-    club.receive(&index(WAREHOUSE));
-    club.step(Duration::ZERO).unwrap();
-    club.receive(&page(8, WAREHOUSE));
-    assert!(club.step(Duration::ZERO).unwrap());
+    c.builders_lend("chair*4");
+    c.when(
+        || Furniture.class_named("chair*4"),
+        Some(crate::import_tests::owned(-1, "chair*4").class),
+    );
     let estimate = club.start_loans(2);
     club.cancel();
-    assert!(!club.reuse(&codes));
+    assert!(club.begin(codes.clone(), true));
     club.finished_loans(estimate);
     assert_eq!(club.remaining(), Some(3));
-    assert!(club.reuse(&codes));
+    assert!(!club.begin(codes.clone(), true));
+    assert!(club.class("chair*4").is_some());
     club.cancel();
     c.wait(REPEAT + Duration::from_secs(1));
-    assert!(!club.reuse(&codes));
+    assert!(club.begin(codes, true));
 }
 
 #[test]
-fn cached_offers_survive_cancel_and_restart_but_capacity_is_live_and_hotels_are_separate() {
-    use plugins::prelude::{Clock, Hotel, HotelName};
+fn local_lookup_filters_aliases_and_walls_and_rechecks_lending_on_repeat() {
     let mut c = Client::with(crate::EasyBuild::default());
     let mut club = Club::default();
-    let chair = || BTreeSet::from(["chair*4".to_owned()]);
-    let now = Clock.seconds();
-    club.begin(chair());
-    club.step(Duration::ZERO).unwrap();
-    club.receive(&index(WAREHOUSE));
-    club.step(Duration::ZERO).unwrap();
-    club.receive(&page(8, WAREHOUSE));
-    assert!(club.step(Duration::ZERO).unwrap());
-    club.cancel();
-    for restart in [false, true] {
-        if restart {
-            club = Club::default();
-        }
-        c.forget();
-        club.begin(chair());
-        assert_eq!(club.offer("chair*4").unwrap().offer_id, 11);
-        assert!(!club.step(Duration::ZERO).unwrap());
-        assert!(c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
-        assert!(!c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
-        club.receive(&event(Incoming::BuildersClubFurniCount, 8));
-        assert!(club.step(Duration::from_secs(1)).unwrap());
-        assert!(!c.done().iter().any(|line| line.contains("GetCatalogPage")));
-    }
-    c.when(|| Hotel.name(), Some(HotelName::Fr));
-    club.begin(chair());
-    assert!(club.offer("chair*4").is_none());
-    c.when(|| Hotel.name(), Some(HotelName::Com));
-    club.begin(chair());
-    assert!(club.offer("chair*4").is_some());
-    c.when(|| Clock.seconds(), now + 30 * 24 * 3600);
-    club.begin(chair());
-    assert!(club.offer("chair*4").is_some());
-    c.when(|| Clock.seconds(), now);
-    club.invalidate();
-    let mut next = Club::default();
-    next.begin(chair());
-    assert!(next.offer("chair*4").is_none());
-}
-
-#[test]
-fn only_complete_misses_are_kept_until_manual_refresh() {
-    use plugins::prelude::Clock;
-    let mut c = Client::with(crate::EasyBuild::default());
-    let mut club = Club::default();
-    let codes = || BTreeSet::from(["unknown".into()]);
-    let current = Clock.seconds();
-    club.begin(codes());
-    club.cache.finish(&club.wanted, false);
-    club.begin(codes());
-    assert_eq!(club.wanted, codes());
-    club.cache.finish(&club.wanted, true);
-    club.begin(codes());
-    assert!(club.wanted.is_empty());
-    assert!(club.offers.is_empty());
-    c.when(|| Clock.seconds(), current + 30 * 24 * 3600);
-    club.begin(codes());
-    assert!(club.wanted.is_empty());
-    club.invalidate();
-    club.begin(codes());
-    assert_eq!(club.wanted, codes());
-}
-
-#[test]
-fn legacy_hits_survive_upgrade_and_bad_page_data_triggers_a_fresh_lookup() {
-    use plugins::prelude::{Clock, Storage};
-    let c = Client::with(crate::EasyBuild::default());
-    let old = serde_json::json!({"chair*4":{"checked":Clock.seconds(),"offer":{"page_id":8,"offer_id":11,"class":"chair*4","extra":"variant"}}});
-    assert!(Storage.write_bytes("bc-v1-Com.cache", &serde_json::to_vec(&old).unwrap()));
-    assert!(Storage.write_bytes("bc-v2-Com.cache", &[255u8]));
-    let mut club = Club::default();
-    club.begin(BTreeSet::from(["chair*4".to_owned(), "lamp".to_owned()]));
-    assert_eq!(club.offer("chair*4").unwrap().offer_id, 11);
-    assert!(club.offer("lamp").is_none());
-    club.step(Duration::ZERO).unwrap();
-    assert!(c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
-    club.invalidate();
-    assert!(Storage.read_bytes("bc-v1-Com.cache").is_none());
-    assert!(Storage.read_bytes("bc-v2-Com.cache").is_none());
-}
-
-#[test]
-fn warehouse_sized_file_reloads_without_a_page_request() {
-    use plugins::prelude::Storage;
-    let c = Client::with(crate::EasyBuild::default());
-    let mut seed = Club::default();
-    seed.begin(BTreeSet::from(["tile_stackmagic4x4".into()]));
-    let rows: Vec<_> = include_str!("../warehouse.tsv").lines().collect();
-    for (page, lines) in rows.chunks(40).enumerate() {
-        let products = lines
-            .iter()
-            .map(|line| {
-                let mut fields = line.split('\t');
-                Product {
-                    label: fields.next().unwrap().into(),
-                    type_id: fields.next().unwrap().parse().unwrap(),
-                    offer_id: fields.next().unwrap().parse().unwrap(),
-                    free: true,
-                    extra: String::new(),
-                }
-            })
-            .collect();
-        seed.cache.page(page as i32 + 1, products);
-    }
-    seed.cancel();
-    let bytes = Storage.read_bytes("bc-v2-Com.cache").unwrap();
-    assert!(bytes.len() < 512 * 1024);
-    let mut next = Club::default();
-    next.begin(BTreeSet::from([
-        "tile_stackmagic4x4".into(),
-        "wf_trg_ui_input".into(),
-    ]));
-    assert_eq!(next.offer("tile_stackmagic4x4").unwrap().offer_id, 23863);
-    assert_eq!(next.offer("wf_trg_ui_input").unwrap().offer_id, 35666);
-    next.step(Duration::ZERO).unwrap();
-    assert!(!c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
-}
-
-#[test]
-fn another_paste_uses_other_products_from_the_page_even_after_restart() {
-    use plugins::prelude::Storage;
-    let mut c = Client::with(crate::EasyBuild::default());
-    let mut first = Club::default();
-    first.begin(BTreeSet::from(["chair*4".to_owned()]));
-    first.step(Duration::ZERO).unwrap();
-    first.receive(&index(WAREHOUSE));
-    first.step(Duration::ZERO).unwrap();
-    first.receive(&page(8, WAREHOUSE));
-    assert!(first.step(Duration::ZERO).unwrap());
-    assert!(first.offer("chair").is_none());
-    assert!(Storage.read_bytes("bc-v2-Com.cache").is_some());
-    c.forget();
-    let mut next = Club::default();
-    next.begin(BTreeSet::from(["chair".into()]));
-    assert_eq!(next.offer("chair").unwrap().offer_id, 10);
-    next.step(Duration::ZERO).unwrap();
-    assert!(!c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
-    assert!(c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
-    assert!(!c.done().iter().any(|s| s.contains("GetCatalogPage")));
-}
-
-#[test]
-fn an_interrupted_scan_keeps_valid_pages_but_retries_unvisited_pages() {
-    let mut c = Client::with(crate::EasyBuild::default());
-    let mut first = Club::default();
-    let missing = || BTreeSet::from(["unknown".into()]);
-    first.begin(missing());
-    first.step(Duration::ZERO).unwrap();
-    first.receive(&index(WAREHOUSE));
-    first.step(Duration::ZERO).unwrap();
-    first.receive(&page(8, WAREHOUSE));
-    first.cancel();
-    c.forget();
-    let mut next = Club::default();
-    next.begin(missing());
-    next.step(Duration::ZERO).unwrap();
-    assert!(c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
-    next.receive(&index(WAREHOUSE));
-    next.step(Duration::ZERO).unwrap();
-    assert!(!c.did(|| Outgoing::GetCatalogPage.send((8, -1, WAREHOUSE))));
-    assert!(c.did(|| Outgoing::GetCatalogPage.send((7, -1, WAREHOUSE))));
-    next.receive(&page(7, WAREHOUSE));
-    assert!(next.step(Duration::ZERO).unwrap());
-    c.forget();
-    let mut repeat = Club::default();
-    repeat.begin(missing());
-    repeat.step(Duration::ZERO).unwrap();
-    assert!(!c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
-    assert!(!c.done().iter().any(|s| s.contains("GetCatalogPage")));
-}
-
-#[test]
-fn check_again_ignores_saved_misses_and_sends_a_fresh_catalog_request() {
-    use crate::EasyBuild;
-    use plugins::prelude::{Camera, Storage, Wired, Zoom};
-    let json =
-        serde_json::json!({"furni":[{"id":1,"className":"missing","location":{"x":0,"y":0}}]});
-    let mut c = Client::with(EasyBuild {
-        source: "Builders' Club only".into(),
-        stacking: crate::supply::NATURAL.into(),
-        latest: json.to_string().into_bytes(),
-        ..Default::default()
-    });
-    c.room_is_mine();
-    c.when(|| Wired.can_edit(), true);
-    c.when(|| Camera.zoom(), Zoom::Normal);
-    c.when(|| Camera.is_mirrored(), false);
-    c.when(|| Furniture.class_named("missing"), None);
-    let mut seed = Club::default();
-    seed.begin(BTreeSet::from(["missing".into()]));
-    seed.cache.finish(&seed.wanted, true);
-    assert!(Storage.read_bytes("bc-v2-Com.cache").is_some());
-    c.open(EasyBuild::PANEL)
-        .tab("Presets")
-        .click("nav_library")
-        .click("Last copy");
-    c.wait(Duration::from_secs(5));
-    assert!(!c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
-    c.open(EasyBuild::PANEL).click("Check again");
-    c.wait(Duration::from_secs(2));
-    assert!(c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)));
-    assert!(Storage.read_bytes("bc-v2-Com.cache").is_none());
-}
-
-#[test]
-fn numeric_product_wins_over_labels_and_shared_offer_numbers() {
-    let wanted = BTreeSet::from([
-        "xmas_c16_fireplace".into(),
-        "xmas_c16_sofa".into(),
-        "wf_trg_ui_input".into(),
+    let code = "bc_block_1_recolorable";
+    let codes = BTreeSet::from([
+        code.to_owned(),
+        "name".into(),
+        "wall".into(),
+        "missing".into(),
     ]);
-    let lookup = Lookup::for_classes(&wanted);
-    assert_eq!(lookup.hints, BTreeSet::from([19074, 35666]));
-    let mut bytes = vec![];
-    ("default_3x3", 0, 0, 4).write(&mut bytes);
-    for (offer, kind, credits, label) in [
-        (35666, 12104, 0, "wf_trg_ui_input"), // unrelated product using the expected label
-        (19074, 9248, 0, "xmas_c16_fireplace"), // ambiguous offer, only the sofa
-        (99999, 19688, 5, "wf_trg_ui_input"), // priced offer with wrong BC id
-        (35666, 19688, 5, "warehouse.wired.001"), // same BC and type IDs
+    for (name, actual, on_wall) in [
+        (code, code, false),
+        ("name", code, false),
+        ("wall", "wall", true),
     ] {
-        (offer, label, false, credits, 0, 0, 0, false).write(&mut bytes);
-        1_i32.write(&mut bytes);
-        ("s", kind, "extra", 1, false).write(&mut bytes);
-        (0, false, false, "").write(&mut bytes);
+        c.builders_lend(name);
+        c.when(
+            || Furniture.class_named(name),
+            Some(FurniClass {
+                code: actual.into(),
+                on_wall,
+                ..Default::default()
+            }),
+        );
     }
-    (-1, false).write(&mut bytes);
-    let matches: Vec<_> = Bytes(&bytes)
-        .products()
-        .unwrap()
-        .iter()
-        .filter_map(|p| p.match_offer(4, &wanted, &lookup))
-        .collect();
-    assert_eq!(matches.len(), 2);
-    assert_eq!(matches[0].class, "xmas_c16_sofa");
-    assert_eq!(matches[1].class, "wf_trg_ui_input");
-    assert_eq!(matches[1].offer_id, 35666);
-    assert_eq!(matches[1].extra, "extra");
+    assert!(club.begin(codes.clone(), false));
+    assert!(!club.step(Duration::ZERO));
+    assert!(c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
+    assert!(!c.did(|| Outgoing::GetCatalogIndex.send("BUILDERS_CLUB")));
+    assert_eq!(club.available.len(), 1);
+    assert_eq!(club.class(code).unwrap().code, code);
+    assert!(club.step(Duration::from_secs(2)));
+    assert_eq!(club.remaining(), None);
+    club.finished_loans(Some(2));
+    c.when(|| Inventory.is_lent(code), false);
+    assert!(!club.begin(codes, true));
+    assert!(club.available.is_empty());
 }
 
 #[test]
-fn targeted_pages_come_first_and_capacity_is_refreshed_for_a_new_scan() {
-    let all = warehouse_pages(&index(WAREHOUSE).body, &BTreeSet::from([2])).unwrap();
-    assert_eq!(all, [6, 8, 7]);
-    let client = Client::with(crate::EasyBuild::default());
-    let mut club = Club {
-        count: Some(5),
-        limit: Some(5),
-        ..Default::default()
-    };
-    assert_eq!(club.remaining(), Some(0));
-    club.begin(BTreeSet::from(["wf_act_change_var_val".into()]));
-    assert_eq!(club.remaining(), None);
-    club.step(Duration::ZERO).unwrap();
+fn distinct_types_are_checked_in_batches_and_unavailable_types_do_not_wait_for_usage() {
+    let c = Client::with(crate::EasyBuild::default());
+    let mut club = Club::default();
+    let codes = (0..=BATCH).map(|i| format!("unavailable_{i}")).collect();
+    assert!(club.begin(codes, false));
+    assert!(!club.step(Duration::ZERO));
+    assert_eq!(club.pending.len(), 1);
+    assert!(club.step(Duration::ZERO));
+    assert!(!c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())));
+    assert!(club.available.is_empty());
+}
+
+#[test]
+fn ten_blocks_with_three_owned_and_five_free_loans_leave_two_missing() {
+    let code = "bc_block_1_recolorable";
+    let (_c, mut club, preset, mut inventory) = stock_fixture(&[code; 10], 5);
+    let options = Options::from_settings("Prefer Builders' Club", crate::supply::NATURAL, "4 × 4");
+    let mut stock = Stock::count(&preset, options);
+    inventory.truncate(3);
+    stock.add(inventory);
+    assert!(stock.begin_club(options, &mut club, false));
+    assert!(!club.step(Duration::ZERO));
     club.receive(&event(Incoming::BuildersClubFurniCount, 5));
-    club.receive(&index(WAREHOUSE));
-    club.step(Duration::ZERO).unwrap();
-    assert!(client.did(|| Outgoing::GetCatalogPage.send((8, -1, "BUILDERS_CLUB"))));
+    assert!(club.step(Duration::ZERO));
+    assert_eq!(club.available.len(), 1);
+    let cart = stock.allocate(&preset, options, &club).unwrap();
+    assert_eq!(cart.missing, [format!("2 × {code}")]);
+    assert_eq!(cart.capacity_shortage, 2);
+    assert_eq!(cart.unavailable, BTreeSet::from([9, 10]));
 }
 
 #[test]
@@ -504,26 +211,6 @@ fn membership_capacity_uses_the_current_limit_and_handles_unavailability() {
         club.receive(&event(Incoming::BuildersClubFurniCount, count));
         assert_eq!(club.remaining(), Some(0));
     }
-}
-
-#[test]
-fn malformed_catalog_or_timeout_never_assigns_a_loan() {
-    assert!(warehouse_pages(&index(WAREHOUSE).body[..10], &BTreeSet::new()).is_none());
-    let mut club = Club {
-        scan: Scan::Page(8, WAIT),
-        wanted: BTreeSet::from(["chair*4".into()]),
-        ..Default::default()
-    };
-    let mut malformed = page(8, WAREHOUSE);
-    malformed.body.pop();
-    club.receive(&malformed);
-    assert!(club.step(Duration::ZERO).is_err());
-    assert!(club.offers.is_empty());
-    club.scan = Scan::Page(8, WAIT);
-    assert!(club.step(WAIT).is_err());
-    club.cancel();
-    club.receive(&page(8, WAREHOUSE));
-    assert!(club.offers.is_empty());
 }
 
 fn stock_fixture(
@@ -546,15 +233,7 @@ fn stock_fixture(
             ..Default::default()
         };
         client.when(|| Furniture.class_named(code), Some(class.clone()));
-        club.offers.insert(
-            code.into(),
-            Offer {
-                page_id: 8,
-                offer_id: id + 50,
-                class: code.into(),
-                extra: String::new(),
-            },
-        );
+        club.available.insert(code.into(), Rc::new(class.clone()));
         preset.furni.push(Place {
             id,
             class_name: code.into(),
@@ -594,19 +273,7 @@ fn group_admin_paste_keeps_its_confirmed_bc_spare_until_done() {
     c.builders_lend(code);
     c.when(|| Room.tiles(), vec![(1, 1).into()]);
     c.when(|| Room.height((1, 1)), Some(0.));
-    let mut seed = super::Club::default();
-    seed.cache.status();
-    seed.cache.page(
-        8,
-        vec![Product {
-            type_id: 5103,
-            offer_id: 17911,
-            label: code.into(),
-            extra: String::new(),
-            free: true,
-        }],
-    );
-    seed.cache.save();
+    c.when(|| Furniture.class_named(code), Some(owned(-2, code).class));
     c.open(panel)
         .click("Settings")
         .pick("Furniture source", "Prefer inventory")
@@ -670,7 +337,7 @@ fn group_admin_paste_keeps_its_confirmed_bc_spare_until_done() {
 }
 
 #[test]
-fn cached_bc_tile_requires_a_live_loan_before_sending_a_drop() {
+fn reserved_bc_tile_requires_a_live_loan_before_sending_a_drop() {
     use plugins::prelude::*;
     let code = "tile_stackmagic4x4";
     let (mut c, club, _, items) = stock_fixture(&[code], 1);
@@ -678,7 +345,7 @@ fn cached_bc_tile_requires_a_live_loan_before_sending_a_drop() {
     c.when(|| Inventory.is_lent(code), false);
     c.when(|| Inventory.furni(), items);
     let pad = Tile::from((1, 1));
-    let offer = Supply::Club(club.offer(code).unwrap().clone());
+    let offer = Supply::Club(club.class(code).unwrap().clone());
     for setting in ["Prefer Builders' Club", "Builders' Club only"] {
         let opts = Options::from_settings(setting, "Drop a spare", "4 × 4");
         let mut kit = crate::stacker::Kit::new(opts, &club, &[]);
@@ -822,7 +489,7 @@ fn both_spare_drops_obey_the_source_even_with_a_conflicting_cart_choice() {
         let wrong = if bc {
             Supply::Owned(items[0].clone())
         } else {
-            Supply::Club(club.offer(four).unwrap().clone())
+            Supply::Club(club.class(four).unwrap().clone())
         };
         let first = kit
             .choose(&info, home, None, Some(home), Some(&wrong), |_| false)
@@ -910,7 +577,7 @@ fn preferred_size_wins_and_club_loans_are_not_reused() {
         };
         let opts = Options::from_settings(pref, "Drop a spare", "4 × 4");
         let mut kit = crate::stacker::Kit::new(opts, &club, &[]);
-        let primary = Supply::Club(club.offer(four).unwrap().clone());
+        let primary = Supply::Club(club.class(four).unwrap().clone());
         let first = kit
             .choose(&info, home, None, Some(home), Some(&primary), |_| false)
             .unwrap();
@@ -968,7 +635,7 @@ fn optional_smaller_tiles_respect_loan_limits_and_never_steal_reserved_inventory
         .unwrap();
     assert_eq!(chosen.code, "tile_stackmagic");
     assert!(matches!(chosen.supply, Supply::Club(_)));
-    let loan = Supply::Club(club.offer("tile_stackmagic").unwrap().clone());
+    let loan = Supply::Club(club.class("tile_stackmagic").unwrap().clone());
     let mut full = crate::stacker::Kit::new(opts, &club, &[loan]);
     assert!(
         full.choose(&info, at, Some(target), Some(at), None, |_| false)
@@ -1031,7 +698,7 @@ fn all_four_source_settings_apply_preferences_and_respect_exclusive_modes() {
         );
     }
     // Now a chair is only available from inventory and the lamp only from BC.
-    club.offers.remove("chair");
+    club.available.remove("chair");
     for source in [
         Source::Owned,
         Source::PreferOwned,
@@ -1080,7 +747,7 @@ fn reserve_the_last_loan_for_a_missing_stack_tile_before_optional_loans() {
             false
         }
         Supply::Club(offer) => {
-            assert_eq!(offer.class, "tile_stackmagic");
+            assert_eq!(offer.code, "tile_stackmagic");
             true
         }
     };
@@ -1150,7 +817,7 @@ fn replace_prefers_bc_with_an_identical_inventory_copy_and_shows_actual_source()
         tile: Some((7, 8).into()),
         ..Default::default()
     };
-    c.when(|| Furniture.class_named("chair*4"), Some(class.clone()));
+    c.builders_lend("chair*4");
     c.when(
         || Inventory.furni(),
         vec![OwnedFurni {
@@ -1167,6 +834,7 @@ fn replace_prefers_bc_with_an_identical_inventory_copy_and_shows_actual_source()
     let json =
         serde_json::json!({"furni":[{"id":1,"className":"chair*4","location":{"x":0,"y":0}}]});
     crate::import_tests::mock_preview(&mut c, &json, (3, 4), 0.);
+    c.when(|| Furniture.class_named("chair*4"), Some(class.clone()));
     // A fresh install must choose BC even without opening Settings first.
     assert_eq!(c.plugin().source, "Prefer Builders' Club");
     assert_eq!(Source::default(), Source::PreferClub);
@@ -1192,16 +860,14 @@ fn replace_prefers_bc_with_an_identical_inventory_copy_and_shows_actual_source()
         c.open(p).story();
     }
     assert!(
-        c.did(|| Outgoing::GetCatalogIndex.send(WAREHOUSE)),
+        c.did(|| Outgoing::BuildersClubQueryFurniCount.send(())),
         "{}",
         c.open(p).story()
     );
     c.happens(event(Incoming::BuildersClubSubscriptionStatus, (10, 10, 0)));
     c.happens(event(Incoming::BuildersClubFurniCount, 8));
-    c.happens(index(WAREHOUSE));
     c.wait(tick);
     c.open(p).story();
-    c.happens(page(8, WAREHOUSE));
     c.wait(tick);
     c.open(p).story();
     c.wait(tick);
@@ -1213,7 +879,7 @@ fn replace_prefers_bc_with_an_identical_inventory_copy_and_shows_actual_source()
     );
     c.open(p).click("Replace & pick up originals");
     c.wait(tick);
-    assert!(c.did(|| Outgoing::BuildersClubPlaceRoomItem.send((8, 11, "variant", 3, 4, 0, false))));
+    assert!(c.did(|| loan("chair*4", (3, 4), Direction::North)));
     assert!(!c.did(|| Inventory.place_at(-7, (3, 4))));
     assert_eq!(c.plugin().source, "Prefer Builders' Club");
 }

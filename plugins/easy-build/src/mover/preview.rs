@@ -93,15 +93,17 @@ impl Mover {
         self.next_ghost = (end < limit).then_some(end);
         for step in &self.plan.moves[start..end] {
             let f = &self.selected[&step.id];
+            let state = crate::details::live_state(f, &self.details);
             let mut ghost = f
                 .class
                 .ghost(step.tile)
                 .direction(step.direction)
-                .state(f.state)
+                .state(state.unwrap_or_default())
                 .height(step.height)
                 .paint(paint);
             if let Some((handle, previous)) = self.ghosts.get_mut(&step.id) {
-                if previous.tile == ghost.tile
+                if state.is_some()
+                    && previous.tile == ghost.tile
                     && previous.direction == ghost.direction
                     && previous.height == ghost.height
                 {

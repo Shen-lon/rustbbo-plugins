@@ -33,8 +33,12 @@ impl Target {
                 .is_none_or(|z| (z - f.height).abs() <= self.tolerance)
     }
 
-    fn matches(&self, f: &Furni) -> bool {
-        self.at(f) && self.state.is_none_or(|value| value == f.state)
+    fn matches(&self, f: &Furni, details: &crate::preset::Details) -> bool {
+        self.at(f)
+            && self
+                .state
+                .zip(crate::details::live_state(f, details))
+                .is_none_or(|(wanted, actual)| wanted == actual)
     }
 }
 
@@ -60,7 +64,7 @@ impl Entry {
             tile,
             direction: f.direction,
             height: Some(f.height),
-            state: Some(f.state),
+            state: crate::details::usable_state(f.state, None),
             tolerance: 0.0051,
         };
         let tile = if let Some(location) = b.get("location") {
@@ -110,7 +114,7 @@ impl Entry {
                 tile,
                 direction,
                 height,
-                state,
+                state: state.filter(|&value| value >= 0 && original.state.is_some()),
                 tolerance: 0.0051,
             },
             touched: false,
@@ -320,8 +324,9 @@ impl Pose {
         &mut self,
         now: Duration,
         staging: Option<&crate::staging::Staging>,
+        details: &crate::preset::Details,
     ) -> Result<bool, String> {
-        self.advance(now, false, staging)
+        self.advance(now, false, staging, details)
     }
 
     // Only consecutive one-way trigger releases may share the tile.
@@ -338,7 +343,7 @@ impl Pose {
             self.helper = Some(helper);
             self.helper_active = true;
         }
-        if !self.advance(now, more, None)? {
+        if !self.advance(now, more, None, &Default::default())? {
             return Ok(false);
         }
         if more && self.helper_active {
@@ -353,12 +358,16 @@ impl Pose {
         now: Duration,
         keep_tile: bool,
         staging: Option<&crate::staging::Staging>,
+        details: &crate::preset::Details,
     ) -> Result<bool, String> {
         if self.settle.is_some_and(|t| now < t) {
             return Ok(false);
         }
         self.settle = None;
         let floor = self.floor.clone().unwrap_or_default();
+        if let Some(change) = &mut self.change {
+            change.check_usage(details);
+        }
         if !placement::StateChange::poll_on(&mut self.change, now, self.helper.as_mut(), &floor)? {
             return Ok(false);
         }
@@ -441,8 +450,8 @@ impl Pose {
                 self.pending = Some(now + TIMEOUT);
                 return Ok(false);
             }
-            if !target.matches(&f) {
-                if Kind::from_code(&entry.class).is_some() || f.state < 0 {
+            if !target.matches(&f, details) {
+                if Kind::from_code(&entry.class).is_some() {
                     return Err(format!(
                         "Set room ID {} to snapshot state {} manually.",
                         f.id,
@@ -476,7 +485,7 @@ impl Pose {
         // later move never silently invalidates an earlier one.
         for e in &self.entries {
             let target = if self.restoring { e.original } else { e.staged };
-            if !target.matches(&e.current()?) {
+            if !target.matches(&e.current()?, details) {
                 return Err(format!(
                     "Room ID {} shifted during positioning. Check the stack.",
                     e.id
@@ -529,12 +538,12 @@ mod tests {
         assert_eq!(e.staged.direction, Direction::East);
         assert_eq!(e.staged.state, Some(0));
         assert!(close(e.staged.height.unwrap(), 3.05));
-        assert!(e.original.matches(&item()));
+        assert!(e.original.matches(&item(), &Default::default()));
     }
     #[test]
     fn missing_fields_do_not_request_state_or_height_changes() {
         let e = Entry::new(item(), &json!({}), (2, 2).into(), 9.0).unwrap();
-        assert!(e.staged.matches(&item()));
+        assert!(e.staged.matches(&item(), &Default::default()));
         assert_eq!(e.staged.height, None);
         assert_eq!(e.staged.state, None);
     }
@@ -608,16 +617,34 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(!pose.step(Duration::ZERO, None).unwrap());
+        assert!(
+            !pose
+                .step(Duration::ZERO, None, &Default::default())
+                .unwrap()
+        );
         assert!(c.did(|| Furniture.move_to(id, goal, Direction::East)));
-        assert!(!pose.step(Duration::from_secs(1), None).unwrap());
+        assert!(
+            !pose
+                .step(Duration::from_secs(1), None, &Default::default())
+                .unwrap()
+        );
         c.when(read, Some(moved));
-        assert!(pose.step(Duration::from_secs(2), None).unwrap());
+        assert!(
+            pose.step(Duration::from_secs(2), None, &Default::default())
+                .unwrap()
+        );
         pose.restore();
-        assert!(!pose.step(Duration::from_secs(3), None).unwrap());
+        assert!(
+            !pose
+                .step(Duration::from_secs(3), None, &Default::default())
+                .unwrap()
+        );
         assert!(c.did(|| Furniture.move_to(id, original.tile.unwrap(), original.direction)));
         c.when(read, Some(original));
-        assert!(pose.step(Duration::from_secs(4), None).unwrap());
+        assert!(
+            pose.step(Duration::from_secs(4), None, &Default::default())
+                .unwrap()
+        );
     }
 
     #[test]
@@ -637,18 +664,65 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(!pose.step(Duration::ZERO, None).unwrap());
+        assert!(
+            !pose
+                .step(Duration::ZERO, None, &Default::default())
+                .unwrap()
+        );
         pose.restore();
-        assert!(!pose.step(Duration::from_secs(1), None).unwrap());
+        assert!(
+            !pose
+                .step(Duration::from_secs(1), None, &Default::default())
+                .unwrap()
+        );
         let changed = Furni {
             direction: Direction::East,
             ..before.clone()
         };
         c.when(read, Some(changed));
-        assert!(!pose.step(Duration::from_secs(5), None).unwrap());
+        assert!(
+            !pose
+                .step(Duration::from_secs(5), None, &Default::default())
+                .unwrap()
+        );
         assert!(c.did(|| Furniture.move_to(id, before.tile.unwrap(), before.direction)));
         c.when(read, Some(before));
-        assert!(pose.step(Duration::from_secs(6), None).unwrap());
+        assert!(
+            pose.step(Duration::from_secs(6), None, &Default::default())
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn protected_and_negative_snapshot_states_need_no_work_tile_or_toggle() {
+        for (policy, current, saved) in [(0, 0, "1"), (1, -1, "1"), (1, 0, "-1")] {
+            let mut c = plugins::testing::Client::with(crate::EasyBuild::default());
+            let mut f = item();
+            f.class.code = "lamp".into();
+            f.state = current;
+            c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+            let details = crate::preset::Details::from([(
+                78,
+                crate::details::Detail {
+                    id: 78,
+                    usage_policy: policy,
+                    ..Default::default()
+                },
+            )]);
+            let mut pose = Pose::new(
+                &[json!({"furniId":9, "state":saved})],
+                &BTreeMap::from([(9, 78)]),
+                (0, 0).into(),
+                0.,
+                0.,
+                None,
+            )
+            .unwrap();
+            assert_eq!(pose.step(Duration::ZERO, None, &details), Ok(true));
+            pose.restore();
+            assert_eq!(pose.step(Duration::ZERO, None, &details), Ok(true));
+            assert!(!c.did(|| Furniture.use_it(f.id)));
+        }
     }
 
     #[test]
@@ -676,22 +750,22 @@ mod tests {
         .unwrap();
         for wanted in [1, 0] {
             let t = Duration::ZERO;
-            assert_eq!(pose.step(t, None), Ok(false));
+            assert_eq!(pose.step(t, None, &Default::default()), Ok(false));
             assert!(c.did(|| Furniture.move_to(id, empty, f.direction)));
             assert!(!c.did(|| Furniture.use_it(id)));
             f.tile = Some(empty);
             f.height = 0.;
             c.when(|| Furniture.with_id(id), Some(f.clone()));
-            assert_eq!(pose.step(t, None), Ok(false));
+            assert_eq!(pose.step(t, None, &Default::default()), Ok(false));
             assert!(c.did(|| Furniture.use_it(id)));
             f.state = wanted;
             c.when(|| Furniture.with_id(id), Some(f.clone()));
-            assert_eq!(pose.step(t, None), Ok(false));
+            assert_eq!(pose.step(t, None, &Default::default()), Ok(false));
             assert!(c.did(|| Furniture.move_to(id, home, f.direction)));
             f.tile = Some(home);
             f.height = 1.;
             c.when(|| Furniture.with_id(id), Some(f.clone()));
-            assert_eq!(pose.step(t, None), Ok(true));
+            assert_eq!(pose.step(t, None, &Default::default()), Ok(true));
             if wanted == 1 {
                 pose.restore();
                 c.forget();

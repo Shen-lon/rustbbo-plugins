@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 /// Equivalent to Storage.read_bytes with bulk postcard deserialization.
 /// The generic Vec<u8> visitor alone exhausted a 60M-instruction event on
-/// the 1.36 MB SIA file. The request, permissions and host are unchanged.
+/// a 1.36 MB preset. The request, permissions and host are unchanged.
 pub fn read_file(name: &str) -> Option<Vec<u8>> {
     let storage = plugins::api::Area::Storage;
     let method = storage

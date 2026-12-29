@@ -2,11 +2,13 @@
 //! See Rustbbo 354807ed, crates/proto/src/messages/objects.rs. No owner
 //! records, names, scoreboard entries or unrelated item text are retained.
 
-use plugins::prelude::Incoming;
+use plugins::prelude::{Furni, Incoming};
 use std::collections::BTreeMap;
 
 const MAX_BODY: usize = 256 * 1024;
 const UNIQUE_SERIAL: i32 = 0x100;
+
+pub(crate) type Details = BTreeMap<i32, Detail>;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Detail {
@@ -19,6 +21,17 @@ impl Detail {
     pub fn allows_use(&self) -> bool {
         self.usage_policy >= 1
     }
+}
+
+/// Missing metadata is possible when Ezbuilder starts mid-room. An explicit
+/// policy denial or a negative state always wins, even for an imported preset.
+pub(crate) fn usable_state(state: i32, detail: Option<&Detail>) -> Option<i32> {
+    (state >= 0 && detail.is_none_or(Detail::allows_use)).then_some(state)
+}
+
+pub(crate) fn live_state(f: &Furni, details: &Details) -> Option<i32> {
+    let detail = (!f.id.on_wall).then(|| details.get(&f.id.number)).flatten();
+    usable_state(f.state, detail)
 }
 
 pub fn recolors(bytes: &[u8]) -> Result<Vec<(i32, crate::colors::Rgb)>, String> {

@@ -279,7 +279,7 @@ impl Tool {
         self.configure(ui, room.is_some() && Wired.can_edit());
     }
 
-    pub(crate) fn draw(&mut self, over: &mut Overlay) {
+    pub(crate) fn draw(&mut self, over: &mut Overlay, details: &crate::preset::Details) {
         if self.seen.is_none() {
             return;
         }
@@ -297,15 +297,16 @@ impl Tool {
         if f.id.on_wall {
             return;
         }
-        let states = f.class.states();
-        let state = match states.iter().max().filter(|&&max| max >= f.state) {
-            Some(max) => format!("State {} / {max}", f.state),
-            None => format!("State {}", f.state),
-        };
-        let mut text = format!(
-            "{state}  ·  Z {:.2}  ·  Rot {}",
-            f.height, f.direction as u8
-        );
+        let state = crate::details::live_state(&f, details);
+        let mut text = String::new();
+        if let Some(value) = state {
+            text = match f.class.states().iter().max().filter(|&&max| max >= value) {
+                Some(max) => format!("State {value} / {max}"),
+                None => format!("State {value}"),
+            };
+            text.push_str("  ·  ");
+        }
+        text.push_str(&format!("Z {:.2}  ·  Rot {}", f.height, f.direction as u8));
         if self.sample == Sample::Paint {
             if let Some(color) = f.color() {
                 text.push_str(&format!("  ·  #{:06X}", color.number()));
@@ -316,6 +317,7 @@ impl Tool {
         {
             let targets = values
                 .into_iter()
+                .filter(|v| state.is_some() || !matches!(v, Value::State(_)))
                 .map(|v| match v {
                     Value::State(n) => format!("State {n}"),
                     Value::Height(z) => format!("Z {:.2}", z as f32 / 100.),
@@ -324,7 +326,9 @@ impl Tool {
                 })
                 .collect::<Vec<_>>()
                 .join("  ");
-            text.push_str(&format!("  →  {targets}"));
+            if !targets.is_empty() {
+                text.push_str(&format!("  →  {targets}"));
+            }
         }
         over.furni(f.id)
             .text(text)
@@ -336,7 +340,7 @@ impl Tool {
             && matches!(target, Target::Furni(_))
             && self.live(Clock.open_for())
     }
-    pub(crate) fn click(&mut self, target: &Target) -> bool {
+    pub(crate) fn click(&mut self, target: &Target, details: &crate::preset::Details) -> bool {
         if !self.captures(target) {
             return false;
         }
@@ -349,8 +353,8 @@ impl Tool {
         }
         match std::mem::take(&mut self.sample) {
             Sample::State => {
-                if f.state < 0 {
-                    self.status = "Choose a piece with a nonnegative state.".into();
+                if crate::details::live_state(f, details).is_none() {
+                    self.status = "Choose an item with an editable state.".into();
                     return true;
                 }
                 self.state = Some(f.state);

@@ -148,12 +148,12 @@ impl Mover {
                 }
             }
         }
-        if let Some(msg) =
-            self.run
-                .as_mut()
-                .unwrap()
-                .tick(&self.selected, &self.plan.moves, &self.terrain)
-        {
+        if let Some(msg) = self.run.as_mut().unwrap().tick(
+            &self.selected,
+            &self.plan.moves,
+            &self.terrain,
+            &self.details,
+        ) {
             let run = self.run.as_ref().unwrap();
             let done = run.done - run.skipped;
             self.retain_selection = done < self.plan.moves.len();

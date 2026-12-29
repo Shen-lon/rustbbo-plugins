@@ -103,6 +103,15 @@ impl StateChange {
         self.id == id
     }
 
+    pub fn check_usage(&mut self, details: &crate::preset::Details) {
+        if details
+            .get(&self.id.number)
+            .is_some_and(|d| !d.allows_use())
+        {
+            self.stop();
+        }
+    }
+
     pub fn stop(&mut self) {
         self.stopping = true;
     }
@@ -193,6 +202,9 @@ impl StateChange {
         room: &Floor,
     ) -> Result<bool, String> {
         let f = self.current()?;
+        if f.state < 0 || self.wanted < 0 {
+            self.stop();
+        }
         if let Phase::Out(limit) = self.phase {
             if f.tile != Some(self.spot) {
                 if now < limit {
@@ -220,7 +232,8 @@ impl StateChange {
                 }
                 return Err(self.return_message());
             }
-            if let Some((before, limit)) = wait
+            if !self.stopping
+                && let Some((before, limit)) = wait
                 && f.state == before
             {
                 if now < limit {
@@ -244,7 +257,7 @@ impl StateChange {
                     self.failure = Some(
                         "The temporary spot is no longer clear. Free some floor and retry.".into(),
                     );
-                } else if f.state < 0 || self.tried.len() >= 64 || !self.tried.insert(f.state) {
+                } else if self.tried.len() >= 64 || !self.tried.insert(f.state) {
                     self.failure = Some(format!(
                         "{} couldn't reach state {}. Check the saved state.",
                         self.class, self.wanted

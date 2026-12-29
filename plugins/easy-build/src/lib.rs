@@ -49,9 +49,8 @@ use export::Export;
 #[cfg(test)]
 use export::Step;
 use plugins::prelude::*;
-use preset::Details;
 #[cfg(test)]
-use preset::Index;
+use preset::{Details, Index};
 
 fn turn_controls(ui: &mut Ui, mut turns: u8) -> u8 {
     ui.row(|ui| {
@@ -147,8 +146,6 @@ struct EasyBuild {
     #[skip]
     label: String,
     #[skip]
-    data: Details,
-    #[skip]
     room_style: floorplan::RoomStyle,
     #[skip]
     copy_door: Option<floorplan::Entrance>,
@@ -184,7 +181,7 @@ impl EasyBuild {
         if self.dropping_stack_tile() {
             return;
         }
-        if self.tool_active() && self.tool.click(&click.target) {
+        if self.tool_active() && self.tool.click(&click.target, &self.mover.details) {
             click.cancel();
             return;
         }
@@ -552,17 +549,6 @@ impl EasyBuild {
             job.set_automatic(self.stacking == supply::AUTO, &mut self.club);
             job.sync_options(options, &mut self.club);
         }
-        if self.source != "Inventory only" {
-            ui.title("Builders' Club");
-            ui.text(self.club.cache_status()).small();
-            if ui.button("Refresh BC catalog").clicked() {
-                self.club.invalidate();
-                if let Some(job) = &mut self.importing {
-                    job.refresh_catalog(&mut self.club);
-                }
-                self.notice("BC offers cleared. The next check will reload them.");
-            }
-        }
     }
 }
 
@@ -653,9 +639,6 @@ impl Events for EasyBuild {
         Incoming::FloorHeightMap,
         Incoming::HeightMap,
         Incoming::HeightMapUpdate,
-        Incoming::CatalogPublished,
-        Incoming::CatalogIndex,
-        Incoming::CatalogPage,
         Incoming::BuildersClubSubscriptionStatus,
         Incoming::BuildersClubFurniCount,
         Incoming::WiredSaveSuccess,
@@ -701,7 +684,7 @@ impl Events for EasyBuild {
         if packet.name == Incoming::FurniRecolorUpdate {
             if let Ok(rows) = details::recolors(&packet.body) {
                 for (id, rgb) in rows {
-                    if let Some(detail) = self.data.get_mut(&id) {
+                    if let Some(detail) = self.mover.details.get_mut(&id) {
                         for (name, value) in ["r", "g", "b"].into_iter().zip(rgb) {
                             detail.values.insert(name.into(), value.to_string());
                         }
@@ -729,7 +712,7 @@ impl Events for EasyBuild {
         ) {
             if let Ok(rows) = details::details(packet.name, &packet.body) {
                 for d in rows {
-                    self.data.insert(d.id, d);
+                    self.mover.details.insert(d.id, d);
                 }
             }
         } else if let Some(job) = self.job.as_mut()
@@ -768,7 +751,7 @@ impl Events for EasyBuild {
             job.clear_ghosts();
             self.notice("Paste closed. Check any placed items and the stack tile.");
         }
-        self.data.clear();
+        self.mover.details.clear();
         self.copy_door = None;
         self.room_style = Default::default();
         self.stop("Copy cancelled because you left the room.");
@@ -788,7 +771,7 @@ impl Events for EasyBuild {
             job.removed(&removed.furni)
         }
         if !removed.furni.id.on_wall {
-            self.data.remove(&removed.furni.id.number);
+            self.mover.details.remove(&removed.furni.id.number);
             if self.affects_export(&removed.furni) {
                 self.stop("Floor furniture was removed. Restart for a complete copy.");
             }
@@ -852,7 +835,7 @@ impl EasyBuild {
     #[overlay]
     fn area_preview(&mut self, over: &mut Overlay) {
         if self.tool_active() {
-            self.tool.draw(over);
+            self.tool.draw(over, &self.mover.details);
         }
         self.mover.draw(over);
         if let Some(job) = self.importing.as_mut() {
@@ -1008,7 +991,8 @@ impl EasyBuild {
             }
         }
         if self.tool_active() || self.tool.busy() {
-            self.tool.tick(Clock.open_for(), self.step_ms);
+            self.tool
+                .tick(Clock.open_for(), self.step_ms, &self.mover.details);
         }
         if !self.step_due(Clock.open_for()) {
             if self.mover.tracking_preview() && !self.changing_settings && !self.layout_running() {
@@ -1027,7 +1011,7 @@ impl EasyBuild {
             if job.wall_restore.running() {
                 job.wall_restore.tick(&self.positions);
             } else {
-                job.tick(&mut self.club, self.ghost_style, &self.data);
+                job.tick(&mut self.club, self.ghost_style, &self.mover.details);
                 self.check_collection();
             }
             return;

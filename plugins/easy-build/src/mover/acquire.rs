@@ -4,7 +4,7 @@ use crate::{
     placement::Placement,
     preset::Preset,
     stacker,
-    supply::{self, Catalog, Stock},
+    supply::{self, Stock},
 };
 use std::collections::BTreeSet;
 
@@ -17,7 +17,7 @@ pub(super) fn move_rate(done: usize, seconds: f32) -> String {
 
 pub(super) enum Pending {
     Inventory(Duration),
-    Catalog(Stock),
+    Club(Stock),
     Drop(Box<Placement>),
     Manual,
 }
@@ -154,7 +154,7 @@ impl Mover {
         if self.queue_large(large::Purpose::Helper) {
             return;
         }
-        // Furniture may have moved during a catalog scan or a manual drop.
+        // Furniture may have moved during the availability check or a manual drop.
         if self.snapshot().as_ref() != Ok(&self.plan) {
             self.finish_move("Move cancelled. The room or stack tile changed the preview. Check the selection and tile size.".into());
             return;
@@ -267,15 +267,15 @@ impl Mover {
                     return Ok(());
                 };
                 stock.add(items);
-                if stock.begin_catalog(self.options, club, true) {
-                    self.pending = Some(Pending::Catalog(stock));
+                if stock.begin_club(self.options, club, true) {
+                    self.pending = Some(Pending::Club(stock));
                     return Ok(());
                 }
                 stock
             }
-            Pending::Catalog(stock) => {
-                if let Catalog::Waiting = self.options.source.poll_catalog(club, now)? {
-                    self.pending = Some(Pending::Catalog(stock));
+            Pending::Club(stock) => {
+                if !club.step(now) {
+                    self.pending = Some(Pending::Club(stock));
                     return Ok(());
                 }
                 stock

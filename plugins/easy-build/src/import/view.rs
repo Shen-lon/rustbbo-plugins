@@ -360,7 +360,7 @@ impl Import {
                 });
             }
             Stage::Club => {
-                ui.text(&self.club_status);
+                ui.text("Checking Builders' Club…");
             }
             Stage::Missing => self.missing_ui(ui, club),
             Stage::Preview | Stage::Check | Stage::Ready => self.preview_ui(ui, club, style),
@@ -474,8 +474,6 @@ impl Import {
     fn missing_ui(&mut self, ui: &mut Ui, club: &mut Club) {
         if self.options.source == Source::Owned {
             ui.text("Using inventory only.").small();
-        } else if !self.club_status.is_empty() {
-            ui.text(&self.club_status).small();
         }
         if self.cart.forced_missing {
             ui.text("Not enough inventory for the selected types.")
@@ -531,9 +529,6 @@ impl Import {
                 });
             }
             if ui.button("Check again").clicked() {
-                if self.selected_options().source != Source::Owned {
-                    club.invalidate();
-                }
                 self.refresh(club);
             }
         });
@@ -566,7 +561,7 @@ impl Import {
         ui.text(summary).small();
         if self.options.source == Source::PreferClub && owned > 0 && self.rules.selected.is_empty()
         {
-            ui.text("Inventory fallback for items without a verified BC offer or free slot.")
+            ui.text("Uses inventory when BC cannot lend an item or runs out of slots.")
                 .small();
         }
         let outside = self.preset.outside_count();

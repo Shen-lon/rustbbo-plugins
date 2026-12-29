@@ -4,17 +4,17 @@ use crate::{area::Area, bindings, decode::Definition, details::Detail};
 use plugins::prelude::{Furni, Incoming, Tile};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod outside;
 pub(crate) use outside::{Outside, OutsideItem};
 
-pub(crate) type Details = BTreeMap<i32, Detail>;
+pub(crate) use crate::details::Details;
 
 // The SDK's Furni snapshot omits usagePolicy. When joining mid-room a
 // zero alone doesn't tell us whether an item has an editable state.
 pub(crate) fn has_state(state: i32, detail: Option<&Detail>) -> bool {
-    state >= 0 && detail.map_or(state != 0, Detail::allows_use)
+    crate::details::usable_state(state, detail).is_some() && (detail.is_some() || state != 0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,11 +86,17 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    pub fn preview_state(&self) -> i32 {
-        self.state
+    pub fn saved_state(&self) -> Result<Option<i32>, std::num::ParseIntError> {
+        Ok(self
+            .state
             .as_deref()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0)
+            .map(str::parse)
+            .transpose()?
+            .filter(|&n| n >= 0))
+    }
+
+    pub fn preview_state(&self) -> i32 {
+        self.saved_state().ok().flatten().unwrap_or_default()
     }
 
     pub fn is_trigger(&self) -> bool {
@@ -205,6 +211,8 @@ pub(crate) struct Layout {
     pub origin: (i32, i32),
     pub end: (i32, i32),
     ids: BTreeMap<i32, i32>,
+    // WIRED snapshot replies arrive after the furniture has been indexed.
+    ignored_states: BTreeSet<i32>,
     outside_room: Option<i32>,
     outside_classes: BTreeMap<i32, String>,
     base: f64,
@@ -380,6 +388,10 @@ impl Index {
                     "Duplicate room ID {live}. Re-enter the room and retry."
                 ));
             }
+            let detail = details.get(&live);
+            if crate::details::usable_state(f.state, detail).is_none() {
+                layout.ignored_states.insert(live);
+            }
             let tile = f.tile.expect("validated");
             let code = f.class.code;
             let index = self.names.entry(code.clone()).or_default();
@@ -398,7 +410,6 @@ impl Index {
                     class: code.clone(),
                 });
             } else {
-                let detail = details.get(&live);
                 if has_state(f.state, detail) {
                     state = Some(f.state.to_string());
                 }
@@ -565,6 +576,7 @@ impl Layout {
             wired_id,
             &def.config,
             &self.ids,
+            &self.ignored_states,
             self.origin,
             self.base,
         )

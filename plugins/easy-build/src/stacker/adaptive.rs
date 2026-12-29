@@ -81,7 +81,7 @@ pub(crate) struct Kit {
     pub owned_tiles: Option<BTreeMap<i32, OwnedFurni>>,
     reserved: BTreeSet<i32>,
     borrowed: BTreeMap<String, i32>,
-    offers: BTreeMap<String, crate::club::Offer>,
+    lendable: BTreeMap<String, std::rc::Rc<FurniClass>>,
     loans: usize,
     tiles: BTreeMap<String, Furni>,
     last: Option<Target>,
@@ -279,7 +279,7 @@ impl Kit {
         let choice = self
             .choose(info, near, target, preferred, primary, reserved)
             .ok_or_else(|| {
-                if !self.offers.is_empty() && !self.offers.keys().any(|name| Inventory.is_lent(name)) {
+                if !self.lendable.is_empty() && !self.lendable.keys().any(|name| Inventory.is_lent(name)) {
                     "BC cannot lend a stack tile in this room. Check room rights and BC availability."
                 } else {
                     "No usable spare or clear parking spot. Check the stack tile size."

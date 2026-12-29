@@ -41,7 +41,7 @@ impl EasyBuild {
     // Both the single-sample room click and the explicit Preview button
     // must start the job in the input handler, before the next redraw.
     pub(super) fn preview_replacement(&mut self) {
-        if let Some(mut job) = self.mover.take_replacement(&self.data) {
+        if let Some(mut job) = self.mover.take_replacement() {
             let bytes = std::mem::take(&mut job.bytes);
             if let Err(why) = self.start_layout(
                 ("Replacement".into(), bytes),

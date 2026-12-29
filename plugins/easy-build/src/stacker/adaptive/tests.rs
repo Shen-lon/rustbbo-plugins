@@ -175,14 +175,12 @@ fn candle_timeout_releases_only_the_idle_spare_and_can_borrow_it_again() {
     kit.tiles.insert(active.class.code.clone(), active.clone());
     kit.tiles.insert(idle.class.code.clone(), idle.clone());
     c.builders_lend(four);
-    kit.offers.insert(
+    kit.lendable.insert(
         four.into(),
-        crate::club::Offer {
-            page_id: 8,
-            offer_id: 23863,
-            class: four.into(),
-            extra: String::new(),
-        },
+        std::rc::Rc::new(FurniClass {
+            code: four.into(),
+            ..Default::default()
+        }),
     );
     let mut change = Some(placement::StateChange::on_floor(
         &candles,
@@ -286,14 +284,12 @@ fn third_size_reuses_the_parked_loan_and_exact_drop_point() {
     };
     kit.tiles.insert(parked.class.code.clone(), parked.clone());
     c.builders_lend(one);
-    kit.offers.insert(
+    kit.lendable.insert(
         one.into(),
-        crate::club::Offer {
-            page_id: 8,
-            offer_id: 51,
-            extra: String::new(),
-            class: one.into(),
-        },
+        std::rc::Rc::new(FurniClass {
+            code: one.into(),
+            ..Default::default()
+        }),
     );
     for p in [(6, 7), (8, 7), (7, 6), (7, 8)] {
         c.when(|| Room.floor_height(p), None);

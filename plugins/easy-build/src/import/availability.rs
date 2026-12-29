@@ -1,6 +1,5 @@
 //! Availability checks, source changes and partial paste planning.
 use super::*;
-use crate::supply::Catalog;
 
 impl Import {
     // A one-time fallback for a missing spare isn't a change to the user's
@@ -49,7 +48,6 @@ impl Import {
         }
         club.cancel();
         self.clear_ghosts();
-        self.club_status.clear();
         self.message.clear();
         self.inventory_wait = None;
         self.inventory.clear();
@@ -132,23 +130,6 @@ impl Import {
         note
     }
 
-    pub fn refresh_catalog(&mut self, club: &mut Club) {
-        if (self.partial.is_some() && self.can_change_source())
-            || matches!(
-                self.stage,
-                Stage::Club
-                    | Stage::Partial
-                    | Stage::Missing
-                    | Stage::Allocate
-                    | Stage::Check
-                    | Stage::Preview
-                    | Stage::Ready
-            )
-        {
-            self.refresh(club);
-        }
-    }
-
     pub(super) fn validate(&mut self, club: &mut Club) -> Result<(), String> {
         self.preset.check_outside()?;
         self.recipe.validate_writes(&self.preset)?;
@@ -199,11 +180,10 @@ impl Import {
 
     pub(super) fn check_stock(&mut self, club: &mut Club) {
         self.stock.add(std::mem::take(&mut self.inventory));
-        // BC cannot cover a forced type. Show shortages before waiting for
-        // a catalogue scan, even if other types still need offers.
+        // Report forced shortages before asking for the BC allowance.
         self.stage = if !self.stock.forced_shortages(self.options).is_empty() {
             Stage::Allocate
-        } else if self.stock.begin_catalog(self.options, club, self.reusing) {
+        } else if self.stock.begin_club(self.options, club, self.reusing) {
             Stage::Club
         } else {
             Stage::Allocate
@@ -211,23 +191,8 @@ impl Import {
     }
 
     pub(super) fn check_club(&mut self, club: &mut Club) {
-        match self.options.source.poll_catalog(club, Clock.open_for()) {
-            Ok(Catalog::Ready) => {
-                self.club_status = club.status();
-                self.stage = Stage::Allocate;
-            }
-            Ok(Catalog::Waiting) => self.club_status = club.status(),
-            Ok(Catalog::Fallback(why)) => {
-                self.club_status.clear();
-                self.message = format!("{why} Using verified offers and inventory.");
-                self.stage = Stage::Allocate;
-            }
-            Err(why) => {
-                club.cancel();
-                self.club_status.clear();
-                self.message = why;
-                self.stage = Stage::Missing;
-            }
+        if club.step(Clock.open_for()) {
+            self.stage = Stage::Allocate;
         }
     }
 
@@ -244,8 +209,8 @@ impl Import {
             self.cart = self.stock.allocate(&self.preset, layout, club)?;
         }
         if self.cart.missing.is_empty() {
-            // RoomLeft clears the shared BC scan during a floorplan reload.
-            // Keep the verified offers for all helper sizes with this cart.
+            // RoomLeft clears the lending check during a floorplan reload.
+            // Keep the eligible helper classes with this cart.
             self.kit = crate::stacker::Kit::new(self.options, club, &self.cart.items);
             self.kit.floor = Some(self.floor.clone());
             self.kit.owned_tiles = Some(self.stock.tools(&self.cart));

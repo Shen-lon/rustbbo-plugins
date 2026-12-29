@@ -64,9 +64,10 @@ impl Write {
         now: Duration,
         row: &Row,
         staging: Option<&Staging>,
+        details: &crate::preset::Details,
     ) -> Result<bool, String> {
         match &self.ack {
-            Ack::Staging => match self.pose.step(now, staging) {
+            Ack::Staging => match self.pose.step(now, staging, details) {
                 Ok(true) => {
                     if let Err(why) = row.check_outside() {
                         self.restore(Err(why));
@@ -83,7 +84,7 @@ impl Write {
             }
             Ack::Waiting(_) => {}
             Ack::Restore(result) => {
-                if self.pose.step(now, staging)? {
+                if self.pose.step(now, staging, details)? {
                     let result = result.clone();
                     self.ack = Ack::Finished;
                     return result.map(|()| true);
@@ -607,32 +608,13 @@ impl Run {
         }
     }
 
-    // The sample's room metadata can be missing if the plugin started after
-    // entry. ObjectAdd carries the actual new item's policy. Clear only its
-    // state target, including the state check before collecting originals.
-    pub fn check_replacement_state(
-        &mut self,
-        recipe: &Recipe,
-        preset: &mut Preset,
-        details: &crate::preset::Details,
-    ) {
-        if let (Task::Place(drop), Some(Op::Place(i))) =
-            (&mut self.task, recipe.steps.get(self.cursor))
-            && preset.furni[*i].state.is_some()
-            && let Some(id) = drop.live()
-            && details.get(&id).is_some_and(|d| !d.allows_use())
-        {
-            drop.keep_placed_state();
-            preset.furni[*i].state = None;
-        }
-    }
-
     /// Replace writes a contiguous group of pattern pieces per original.
     /// Use the confirmed live IDs, never a class or tile search, for pickup.
     pub fn verified_replacements(
         &self,
         p: &Preset,
         job: &crate::mover::Replacement,
+        details: &crate::preset::Details,
     ) -> Option<BTreeMap<FurniId, Vec<Furni>>> {
         let originals = &job.originals;
         if originals.is_empty()
@@ -676,9 +658,10 @@ impl Run {
                     || !placement::at_height(f.height, self.base + item.location.z)
                     || f.tile != Some(at)
                     || item
-                        .state
-                        .as_deref()
-                        .is_some_and(|s| s.parse::<i32>().ok() != Some(f.state))
+                        .saved_state()
+                        .ok()?
+                        .zip(crate::details::live_state(&f, details))
+                        .is_some_and(|(wanted, actual)| wanted != actual)
                 {
                     return None;
                 }
@@ -923,11 +906,22 @@ impl Run {
         })
     }
 
+    #[cfg(test)]
     pub fn tick(
         &mut self,
         p: &Preset,
         recipe: &Recipe,
         inventory: &[Supply],
+    ) -> Result<bool, String> {
+        self.tick_with_details(p, recipe, inventory, &Default::default())
+    }
+
+    pub fn tick_with_details(
+        &mut self,
+        p: &Preset,
+        recipe: &Recipe,
+        inventory: &[Supply],
+        details: &crate::preset::Details,
     ) -> Result<bool, String> {
         if self.paused.is_some() {
             // A helper returning home may make a paused placement safe to skip.
@@ -1047,10 +1041,13 @@ impl Run {
                     .batch_step(
                         now,
                         more,
-                        self.staging.as_ref(),
-                        Some(&self.terrain),
-                        Some(prior),
-                        &floor,
+                        placement::BatchContext {
+                            staging: self.staging.as_ref(),
+                            terrain: Some(&self.terrain),
+                            prior: Some(prior),
+                            floor: &floor,
+                            details,
+                        },
                     )
                     .map_err(|why| {
                         self.recovery = if t.ambiguous() {
@@ -1128,7 +1125,7 @@ impl Run {
             }
             (Task::Write(w), Op::Save(kind, i)) => {
                 let row = recipe.row(p, kind, i).0;
-                match w.tick(now, row, self.staging.as_ref()) {
+                match w.tick(now, row, self.staging.as_ref(), details) {
                     Ok(false) => return Ok(false),
                     Ok(true) | Err(_)
                         if matches!(w.ack, Ack::Finished)
