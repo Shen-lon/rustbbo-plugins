@@ -157,6 +157,7 @@ impl EasyBuild {
             match errors::controls(
                 ui,
                 why.as_deref(),
+                None,
                 Some(&mut job.always_skip),
                 true,
                 can_skip,

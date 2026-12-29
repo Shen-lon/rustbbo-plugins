@@ -159,7 +159,7 @@ fn same_room_requires_original_variable_and_creator_then_retry_works() {
         "Level up system",
         "var2",
         "(1, 1)",
-        "Text output",
+        "Variable placeholder",
         "picked up",
     ] {
         assert!(why.contains(phrase), "{why}");
@@ -672,4 +672,59 @@ fn missing_mapping_at_write_uses_the_saved_name_and_tile_instead_of_ids() {
         "{why}"
     );
     assert!(!why.contains("51") && !why.contains("1004") && !why.contains("wf_"));
+}
+
+#[test]
+fn placeholder_rejection_distinguishes_blank_and_named_fields_on_one_tile() {
+    let mut c = link_client();
+    let (p, recipe) = prepare(
+        serde_json::from_value(json!({
+            "furni":[
+                {"id":1,"className":OUTPUT,"location":{"x":0,"y":0}},
+                {"id":2,"className":OUTPUT,"location":{"x":0,"y":0,"z":1.0}}
+            ],
+            "wired":{"addons":[
+                {"wiredId":1,"config":"","variableIds":["0"]},
+                {"wiredId":2,"config":"amount\tdelimiter","variableIds":["52"]}
+            ],"variables_map":{"points":"52"}}
+        }))
+        .unwrap(),
+    );
+    let mut run = Run::new((6, 8).into(), 0., None, None);
+    run.live = Ids::from([(1, 100), (2, 200)]);
+    run.variables.insert("52".into(), "90".into());
+    run.cursor = recipe.steps.len() - 2;
+    for key in [
+        "wiredfurni.error.placeholder.name_length",
+        "wiredfurni.error.placeholder.delimiter_empty",
+    ] {
+        c.when(|| Hotel.text(key), None);
+        run.tick(&p, &recipe, &[]).unwrap();
+        let mut packet = PacketIn::new(Incoming::WiredValidationError, vec![]);
+        packet.write((key, 0_i32));
+        run.receive(&packet);
+        let why = run.tick(&p, &recipe, &[]).unwrap_err();
+        assert!(
+            why.contains("Variable placeholder at (6, 8)") && !why.contains("wiredfurni"),
+            "{why}"
+        );
+        if run.skipped == 0 {
+            assert!(
+                why.contains("blank placeholder name") && why.contains("Skip"),
+                "{why}"
+            );
+        } else {
+            assert!(
+                why.contains("$amount")
+                    && why.contains("‘points’")
+                    && why.contains("separator")
+                    && !why.contains("delimiter"),
+                "{why}"
+            );
+        }
+        run.paused = Some(why);
+        assert!(run.skip(&p, &recipe));
+        assert!(run.error_code.is_none());
+    }
+    assert_eq!(run.skipped, 2);
 }

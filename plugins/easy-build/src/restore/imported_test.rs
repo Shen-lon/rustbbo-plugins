@@ -143,7 +143,7 @@ fn reject_wrong_room_missing_parent_and_field_then_resolve_on_retry() {
     let error = resolve(&catalog, &mut map).unwrap_err();
     assert_eq!(error.wired_id, Some(2));
     let why = recipe.link_message(&p, (0, 0).into(), error.wired_id, &error.message);
-    assert!(why.contains("points") && why.contains("Text output"));
+    assert!(why.contains("points") && why.contains("Variable placeholder"));
     catalog.map.insert(
         "points".into(),
         BTreeMap::from([("81".into(), "wf_var_reference")]),
@@ -157,7 +157,9 @@ fn reject_wrong_room_missing_parent_and_field_then_resolve_on_retry() {
     assert_eq!(error.wired_id, Some(2));
     let why = recipe.link_message(&p, (0, 0).into(), error.wired_id, &error.message);
     assert!(
-        why.contains("points") && why.contains("Import variable") && why.contains("Text output")
+        why.contains("points")
+            && why.contains("Import variable")
+            && why.contains("Variable placeholder")
     );
     assert!(save::remap_variable(&p.wired.addons[0].variable_ids[0], &map).is_err());
     catalog.subvariables.insert(FIELDS[0].into());

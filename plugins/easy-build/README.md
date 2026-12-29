@@ -20,6 +20,12 @@ Paste and Duplicate use the saved furniture states. To set states directly, turn
 
 If a trigger or WIRED setup pauses, fix the problem in the room, close the WIRED editor and choose **Retry** to continue from that step. Some links require matching variables and add-ons in the destination room.
 
+### When Habbo rejects a WIRED save
+
+Ezbuilder shows the WIRED name, tile and Habbo’s explanation in chat and in the pause window. For a parked trigger, the arrow points from its current tile to its final tile. A variable name or placeholder helps identify stacked boxes. Choose **Show error code** to see the original code when available.
+
+**Retry** resends the saved settings. If a placeholder name is blank in the preset, retrying sends the same blank name. Choose **Skip** to leave that box in the room and configure it manually after the paste. For future pastes, name the placeholder in the source room, choose its variable and save the preset again.
+
 ### Missing variable links
 
 When a link is missing, the pause shows the variable name and type when known, along with the first affected WIRED and its destination tile. The panel explains what **Skip** will leave unconfigured. Chat reports how many WIREDs were skipped.

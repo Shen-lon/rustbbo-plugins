@@ -809,6 +809,7 @@ impl Import {
         let duplicate = run.choosing_variable();
         if !removed
             && !duplicate
+            && run.error_code.is_none()
             && run.variable_skip_hint().is_none()
             && let Some(reason) = &run.paused
         {
@@ -862,6 +863,7 @@ impl Import {
             match errors::controls(
                 ui,
                 run.paused.as_deref(),
+                run.error_code.as_mut(),
                 (!review).then_some(&mut run.always_skip),
                 true,
                 can_skip,

@@ -85,7 +85,7 @@ pub fn wired(code: &str) -> String {
         "wf_trg_click_furni" => "Click furniture",
         "wf_cnd_var_val_match" => "Compare variable values",
         "wf_xtra_filter_users_by_var" => "Users with highest/lowest variable",
-        "wf_xtra_text_output_variable" => "Text output",
+        "wf_xtra_text_output_variable" => "Variable placeholder",
         "wf_act_change_var_val" => "Change variable value",
         "wf_xtra_var_lvlup_system" => "Level up system",
         "wf_xtra_var_time_util" => "Time utilities",

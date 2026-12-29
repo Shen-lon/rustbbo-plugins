@@ -438,6 +438,20 @@ fn stopping_after_removal_does_not_move_the_other_trigger() {
 }
 
 #[test]
+fn rejected_trigger_points_to_its_current_parking_tile() {
+    let (mut c, _) = awaiting_last_save();
+    let mut error = PacketIn::new(Incoming::WiredValidationError, vec![]);
+    error.write(("invalid_furni_source_count", 0_i32));
+    c.happens(error);
+    c.wait(TICK);
+    let detail = "Click furniture at (1, 1) → (3, 4). Check the number of furniture sources in this WIRED box.";
+    let panel = c.open(EasyBuild::PANEL).story();
+    assert!(panel.contains(detail), "{panel}");
+    assert!(c.did(|| Chat.notice(format!("Paste paused. {detail}"))));
+    assert_eq!(moves(&c), 0);
+}
+
+#[test]
 fn continuing_does_not_dismiss_an_unrelated_validation_error() {
     let (mut c, mut parked) = awaiting_last_save();
     let mut error = PacketIn::new(Incoming::WiredValidationError, vec![]);
@@ -512,7 +526,7 @@ fn skipping_a_failed_save_still_releases_every_placed_trigger() {
         {
             let panel = c.open(EasyBuild::PANEL).story();
             assert!(
-                panel.contains("Click furniture at (3, 4)")
+                panel.contains("Click furniture at (1, 1) → (3, 4)")
                     && panel.contains("Skip")
                     && panel.contains("Retry"),
                 "{panel}"

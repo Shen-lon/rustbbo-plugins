@@ -24,6 +24,7 @@ mod links_test;
 mod partial;
 mod recipe;
 mod rotation;
+mod validation;
 pub(crate) use rotation::Rotation;
 #[cfg(test)]
 mod xp_test;
@@ -40,10 +41,21 @@ enum Op {
     Release(usize),
 }
 
+enum WriteFailure {
+    Local(String),
+    Rejected(validation::Rejection),
+}
+
+impl From<String> for WriteFailure {
+    fn from(reason: String) -> Self {
+        Self::Local(reason)
+    }
+}
+
 enum Ack {
     Staging,
     Waiting(Duration),
-    Restore(Result<(), String>),
+    Restore(Result<(), WriteFailure>),
     Finished,
 }
 struct Write {
@@ -55,7 +67,7 @@ struct Write {
 }
 
 impl Write {
-    fn restore(&mut self, outcome: Result<(), String>) {
+    fn restore(&mut self, outcome: Result<(), WriteFailure>) {
         self.pose.restore();
         self.ack = Ack::Restore(outcome);
     }
@@ -65,32 +77,34 @@ impl Write {
         row: &Row,
         staging: Option<&Staging>,
         details: &crate::preset::Details,
-    ) -> Result<bool, String> {
-        match &self.ack {
+    ) -> Result<bool, WriteFailure> {
+        match &mut self.ack {
             Ack::Staging => match self.pose.step(now, staging, details) {
                 Ok(true) => {
                     if let Err(why) = row.check_outside() {
-                        self.restore(Err(why));
+                        self.restore(Err(why.into()));
                     } else {
                         Packets.send(self.message, &self.bytes);
                         self.ack = Ack::Waiting(now + Duration::from_secs(8));
                     }
                 }
                 Ok(false) => {}
-                Err(error) => self.restore(Err(error)),
+                Err(error) => self.restore(Err(error.into())),
             },
             Ack::Waiting(deadline) if now >= *deadline => {
-                self.restore(Err("Save timed out. Check this box before retrying.".into()));
+                self.restore(Err(WriteFailure::Local(
+                    "Save timed out. Check this box before retrying.".into(),
+                )));
             }
             Ack::Waiting(_) => {}
             Ack::Restore(result) => {
                 if self.pose.step(now, staging, details)? {
-                    let result = result.clone();
+                    let result = std::mem::replace(result, Ok(()));
                     self.ack = Ack::Finished;
                     return result.map(|()| true);
                 }
             }
-            Ack::Finished => return Err("Save already finished.".into()),
+            Ack::Finished => return Err(WriteFailure::Local("Save already finished.".into())),
         }
         Ok(false)
     }
@@ -193,6 +207,7 @@ pub(crate) struct Run {
     cursor: usize,
     pub saved: usize,
     pub paused: Option<String>,
+    pub error_code: Option<crate::errors::ErrorCode>,
     pub always_skip: bool,
     pub skipped: usize,
     pub wired_states: bool,
@@ -293,6 +308,7 @@ impl Run {
             cursor: 0,
             saved: 0,
             paused: None,
+            error_code: None,
             always_skip: false,
             skipped: 0,
             wired_states: false,
@@ -399,10 +415,9 @@ impl Run {
             (Task::Write(w), Incoming::WiredValidationError)
                 if matches!(w.ack, Ack::Waiting(_)) =>
             {
-                let reason = packet
-                    .read::<String>()
-                    .unwrap_or_else(|| "WIRED validation failed".into());
-                w.restore(Err(reason));
+                w.restore(Err(WriteFailure::Rejected(validation::Rejection::read(
+                    packet,
+                ))));
             }
             _ => {}
         }
@@ -539,10 +554,10 @@ impl Run {
                 .insert(p.wired.variables[i].config.clone());
         }
         let reason = self.paused.take().unwrap();
+        let validation = self.error_code.take().is_some();
         if !matches!(op, Op::Refresh) {
             let label = labels::describe(&self.status(recipe, p), self.active_code(recipe, p));
-            let reason = crate::errors::notice(&reason);
-            if reason.starts_with(&label) {
+            if validation || reason.starts_with(&label) {
                 Chat.notice(format!("Skipped. {reason}"));
             } else {
                 Chat.notice(format!("Skipped. {label}. {reason}"));
@@ -594,6 +609,7 @@ impl Run {
             return;
         }
         self.paused = None;
+        self.error_code = None;
         match &mut self.task {
             Task::Place(t) => t.retry(),
             Task::Read(_) => self.task = Task::Idle,
@@ -1204,11 +1220,11 @@ impl Run {
                             self.configured_addons.insert(row.wired_id, id);
                         }
                     }
-                    Err(why)
+                    Err(WriteFailure::Rejected(rejection))
                         if kind == Kind::Variable
                             && matches!(w.ack, Ack::Finished)
                             && !self.stopping
-                            && why == "wiredfurni.error.variables.name_uniq" =>
+                            && rejection.key == "wiredfurni.error.variables.name_uniq" =>
                     {
                         // The server rejected the name. Never infer a conflict
                         // from a timeout, another validation key or a failed pose.
@@ -1216,7 +1232,7 @@ impl Run {
                         return Err(self.conflicts.pause(p, recipe, i));
                     }
                     Err(why) => {
-                        let message = format!("{}. {why}", w.label);
+                        let label = w.label.clone();
                         if matches!(w.ack, Ack::Restore(_)) {
                             self.recovery = Recovery::ReturnSnapshot;
                         }
@@ -1227,7 +1243,18 @@ impl Run {
                                 return Ok(true);
                             }
                         }
-                        return Err(message);
+                        return Err(match why {
+                            WriteFailure::Local(error) => format!("{label}. {error}"),
+                            WriteFailure::Rejected(rejection) => {
+                                let message =
+                                    self.rejection_message(p, recipe, kind, i, &rejection);
+                                self.error_code = Some(crate::errors::ErrorCode {
+                                    key: rejection.key,
+                                    expanded: false,
+                                });
+                                message
+                            }
+                        });
                     }
                 }
                 if self.stopping {

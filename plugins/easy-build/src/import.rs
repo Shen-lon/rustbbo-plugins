@@ -572,7 +572,6 @@ impl Import {
                             return;
                         }
                     }
-                    let why = crate::errors::notice(&why);
                     if self.replacement.is_some() {
                         Chat.notice(format!("Replace paused. {why}"));
                     } else {

@@ -7,46 +7,38 @@ pub enum Action {
     Skip,
 }
 
-pub fn notice(message: &str) -> String {
-    if message.contains("invalid_furni_source_count") {
-        return "Check the number of furniture sources in this WIRED box.".into();
-    }
-    if message.contains("wiredfurni.error.") {
-        return "The hotel rejected these WIRED settings. Check the box and try again.".into();
-    }
-    message.to_owned()
+pub fn reason(ui: &mut Ui, message: &str) {
+    ui.text(message).color(Color::rgb(157, 35, 37));
 }
 
-pub fn reason(ui: &mut Ui, message: &str) {
-    let color = Color::rgb(157, 35, 37);
-    if let Some((context, _)) = message.split_once("invalid_furni_source_count") {
-        if !context.is_empty() {
-            ui.text(context.trim_end()).small();
-        }
-        ui.text("Check the number of furniture sources in this WIRED box.")
-            .color(color)
-            .tip(&message[context.len()..]);
-    } else if let Some((context, _)) = message.split_once("wiredfurni.error.") {
-        if !context.is_empty() {
-            ui.text(context.trim_end()).small();
-        }
-        ui.text("The hotel rejected these WIRED settings. Check the box and try again.")
-            .color(color)
-            .tip(message);
-    } else {
-        ui.text(message).color(color);
-    }
+pub struct ErrorCode {
+    pub key: String,
+    pub expanded: bool,
 }
 
 pub fn controls(
     ui: &mut Ui,
     error: Option<&str>,
+    error_code: Option<&mut ErrorCode>,
     automatic: Option<&mut bool>,
     can_retry: bool,
     can_skip: bool,
 ) -> Action {
     if let Some(message) = error {
         reason(ui, message);
+        if let Some(code) = error_code.filter(|code| !code.key.trim().is_empty()) {
+            let toggle = if code.expanded {
+                "Hide error code"
+            } else {
+                "Show error code"
+            };
+            if ui.link(toggle).clicked() {
+                code.expanded = !code.expanded;
+            }
+            if code.expanded {
+                ui.text(&code.key).small();
+            }
+        }
     }
     let enabled = automatic.is_some_and(|automatic| {
         (error.is_none() || can_skip)

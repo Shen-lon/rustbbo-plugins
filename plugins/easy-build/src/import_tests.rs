@@ -27,6 +27,7 @@ pub(crate) fn room(json: Value, classes: &[&str]) -> Client<EasyBuild> {
         ..Default::default()
     });
     c.room_is_mine();
+    c.when(|| Hotel.text("invalid_furni_source_count"), None);
     c.when(|| Wired.can_edit(), true);
     c.when(|| Camera.zoom(), Zoom::Normal);
     c.when(|| Camera.is_mirrored(), false);
@@ -1339,6 +1340,58 @@ fn awaiting_variable_save(var: &str) -> Client<EasyBuild> {
     c.wait(Duration::from_secs(1));
     assert!(c.done().iter().any(|call| call.contains("UpdateVariable")));
     c
+}
+
+#[test]
+fn rejected_wired_shows_box_tile_and_hotel_reason_in_chat_and_panel() {
+    let mut c = awaiting_variable_save("wf_var_user");
+    let key = "wiredfurni.error.variables.name_length";
+    c.when(
+        || Hotel.text(key),
+        Some("Choose a name of at most %LENGTH% characters.".into()),
+    );
+    let mut reject = PacketIn::new(Incoming::WiredValidationError, vec![]);
+    reject.write((key, vec![("length", "40")]));
+    c.happens(reject);
+    c.wait(Duration::from_secs(2));
+    let reason = "User variable at (3, 4) · ‘points’. Choose a name of at most 40 characters.";
+    let story = c.open(EasyBuild::PANEL).story();
+    assert!(story.contains(reason), "{story}");
+    assert!(!story.contains("wiredfurni.") && !story.contains("wf_var_"));
+    assert!(c.did(|| Chat.notice(format!("Paste paused. {reason}"))));
+    c.open(EasyBuild::PANEL).click("Show error code");
+    assert!(c.open(EasyBuild::PANEL).story().contains(key));
+    c.open(EasyBuild::PANEL).click("Hide error code");
+    assert!(!c.open(EasyBuild::PANEL).story().contains(key));
+    c.open(EasyBuild::PANEL).click("Skip");
+    assert!(c.did(|| Chat.notice(format!("Skipped. {reason}"))));
+}
+
+#[test]
+fn rejected_wired_retry_shows_the_new_setting_even_without_hotel_text() {
+    let mut c = awaiting_variable_save("wf_var_room");
+    for key in [
+        "wiredfurni.error.variables.permanent_limit",
+        "wiredfurni.error.variables.name_syntax",
+    ] {
+        c.when(|| Hotel.text(key), None);
+        let mut reject = PacketIn::new(Incoming::WiredValidationError, vec![]);
+        reject.write((key, 0_i32));
+        c.happens(reject);
+        c.wait(Duration::from_secs(2));
+        let story = c.open(EasyBuild::PANEL).story();
+        let reason = if key.ends_with("limit") {
+            "The room has reached its limit for permanent variables of this type."
+        } else {
+            assert!(!story.contains("permanent variables"), "{story}");
+            "Use only letters, numbers and underscores in the variable name."
+        };
+        let message = format!("Room variable at (3, 4) · ‘points’. {reason}");
+        assert!(story.contains(&message), "{story}");
+        assert!(c.did(|| Chat.notice(format!("Paste paused. {message}"))));
+        c.open(EasyBuild::PANEL).click("Retry");
+        c.wait(Duration::from_secs(1));
+    }
 }
 
 fn rejected_variable_save() -> Client<EasyBuild> {

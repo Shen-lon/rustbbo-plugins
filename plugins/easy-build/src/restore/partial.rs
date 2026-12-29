@@ -165,6 +165,7 @@ impl Run {
             && removed.excludes(op, recipe, p)
         {
             self.conflicts.pending = None;
+            self.error_code = None;
             self.paused = None;
         }
     }
