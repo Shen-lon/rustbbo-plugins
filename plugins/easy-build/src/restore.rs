@@ -98,6 +98,7 @@ impl Write {
 
 #[derive(Default)]
 struct Catalog {
+    dependency: links::Dependency,
     room: Option<i32>,
     map: decode::Parents,
     subvariables: BTreeSet<String>,
@@ -528,7 +529,28 @@ impl Run {
             Chat.notice(format!("Skipped. {label}. {reason}"));
         }
         self.skippable = false;
-        self.skipped += 1;
+        // A refresh is a prerequisite, not a WIRED save. Keep the complete
+        // reply and resolve again for the remaining consumers on the next tick.
+        // Each excluded save is counted at its own position in the queue.
+        if let (Op::Refresh, Task::Read(catalog)) = (op, &self.task) {
+            for step in &recipe.steps[self.cursor..] {
+                let Op::Save(kind, i) = *step else { continue };
+                let (row, class) = recipe.row(p, kind, i);
+                if class != "wf_var_reference"
+                    && row
+                        .variable_ids
+                        .iter()
+                        .any(|id| catalog.dependency.affects(id))
+                {
+                    self.conflicts.skipped.insert(row.wired_id);
+                }
+            }
+            self.recheck_dependencies(p, recipe);
+            if !self.removals.skip_refresh {
+                return true;
+            }
+        }
+        self.skipped += usize::from(!matches!(op, Op::Refresh));
         self.cursor += 1;
         self.task = Task::Idle;
         true
@@ -1185,14 +1207,19 @@ impl Run {
                     return Ok(false);
                 }
                 self.conflicts.verify(c, p, recipe)?;
-                let notices = recipe.resolve(
-                    p,
-                    c,
-                    &mut self.variables,
-                    &self.skipped_variables,
-                    &self.configured_addons,
-                    &self.removals.blocked,
-                )?;
+                let notices = recipe
+                    .resolve(
+                        p,
+                        c,
+                        &mut self.variables,
+                        &self.skipped_variables,
+                        &self.configured_addons,
+                        &self.removals.blocked,
+                    )
+                    .map_err(|failure| {
+                        c.dependency = failure.dependency;
+                        failure.message
+                    })?;
                 for message in notices {
                     Chat.notice(message);
                 }

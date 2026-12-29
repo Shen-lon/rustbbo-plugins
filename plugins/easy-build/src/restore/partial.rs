@@ -130,7 +130,7 @@ pub(super) struct Removals {
     pub blocked: BTreeSet<i32>,
     pub pending: usize,
     pub previous: Option<String>,
-    skip_refresh: bool,
+    pub(super) skip_refresh: bool,
 }
 
 impl Removals {
@@ -177,8 +177,10 @@ impl Run {
         // A catalog with only missing consumers cannot help this paste.
         removed.skip_refresh = !recipe.steps[self.cursor..].iter().any(|&op| {
             let Op::Save(kind, i) = op else { return false };
-            let row = recipe.row(p, kind, i).0;
-            !removed.blocked.contains(&row.wired_id) && !row.variable_ids.is_empty()
+            let (row, class) = recipe.row(p, kind, i);
+            !removed.blocked.contains(&row.wired_id)
+                && class != "wf_var_reference"
+                && row.variable_ids.iter().any(|id| save::requires_mapping(id))
         });
     }
 }

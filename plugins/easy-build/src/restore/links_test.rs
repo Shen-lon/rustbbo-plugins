@@ -96,7 +96,9 @@ fn check(
     if result.is_err() {
         assert!(map.is_empty());
     }
-    result.map(|notices| (map, notices))
+    result
+        .map(|notices| (map, notices))
+        .map_err(|error| error.message)
 }
 
 #[test]
@@ -455,4 +457,137 @@ fn skipping_a_duplicate_excludes_subvariables_and_preserves_unrelated_settings()
     run.task = Task::Read(catalog(1, &[("55", "points", 0, 1), ("56", "other", 0, 1)]));
     run.tick(&p, &recipe, &[]).unwrap();
     assert_eq!(run.variables, Variables::from([("52".into(), "56".into())]));
+}
+
+// A missing external context must not erase the mappings of unrelated user
+// variables, regardless of which WIRED is visited first.
+fn mixed_links() -> (Preset, Recipe) {
+    prepare(serde_json::from_value(json!({
+        "furni":[
+            {"id":1,"className":"wf_var_user","location":{"x":0,"y":0}},
+            {"id":2,"className":"wf_cnd_var_val_match","location":{"x":1,"y":0}},
+            {"id":3,"className":"wf_cnd_var_val_match","location":{"x":1,"y":1}},
+            {"id":4,"className":"wf_xtra_filter_users_by_var","location":{"x":2,"y":0}},
+            {"id":5,"className":"wf_act_call_stacks","location":{"x":3,"y":0}}
+        ],
+        "wired":{
+            "variables":[{"wiredId":1,"config":"score","variableId":"51"}],
+            "variables_map":{"score":"51","round":"52"},
+            "variableLinks":{"roomId":10,"classes":{"51":"wf_var_user","52":"wf_var_context"}},
+            "conditions":[{"wiredId":2,"variableIds":["52"]},{"wiredId":3,"variableIds":["51","52"]}],
+            "addons":[{"wiredId":4,"variableIds":["51","0"]}],
+            "effects":[{"wiredId":5,"variableIds":["0","-1"]}]
+        }
+    })).unwrap())
+}
+
+fn at_refresh(recipe: &Recipe, catalog: Catalog) -> Run {
+    let mut run = Run::new((1, 1).into(), 0., None, None);
+    run.cursor = recipe
+        .steps
+        .iter()
+        .position(|op| matches!(op, Op::Refresh))
+        .unwrap();
+    run.task = Task::Read(catalog);
+    run
+}
+
+#[test]
+fn skip_missing_context_keeps_the_user_filter_and_skips_only_its_two_conditions() {
+    let _c = Client::with(EasyBuild::default());
+    let (p, mut recipe) = mixed_links();
+    for _ in 0..2 {
+        let mut run = at_refresh(&recipe, catalog(20, &[("704", "score", 10, 1)]));
+        run.conflicts.reused.insert(0, "704".to_owned());
+        let refresh = run.cursor;
+        run.variables.insert("52".into(), "stale".into());
+        let error = run.tick(&p, &recipe, &[]).unwrap_err();
+        assert!(error.contains("round"));
+        assert!(run.variables.is_empty());
+        run.paused = Some(error);
+        assert!(run.skip(&p, &recipe));
+        assert_eq!(run.cursor, refresh);
+        assert_eq!(run.removals.blocked, BTreeSet::from([2, 3]));
+        assert!(matches!(run.task, Task::Read(_)));
+        run.tick(&p, &recipe, &[]).unwrap();
+        assert_eq!(
+            run.variables,
+            Variables::from([("51".into(), "704".into())])
+        );
+        assert_eq!(run.skipped, 0);
+        run.live.insert(4, 1004);
+        run.cursor = recipe
+            .steps
+            .iter()
+            .position(|op| matches!(op, Op::Save(Kind::Addon, 0)))
+            .unwrap();
+        run.tick(&p, &recipe, &[]).unwrap();
+        let Task::Write(w) = &run.task else {
+            panic!("Expected a linked filter")
+        };
+        assert!(w.bytes.windows(3).any(|s| s == b"704"));
+        run.task = Task::Idle;
+        for i in [0, 1] {
+            run.cursor = recipe
+                .steps
+                .iter()
+                .position(|op| matches!(op,Op::Save(Kind::Condition,j) if *j==i))
+                .unwrap();
+            run.tick(&p, &recipe, &[]).unwrap();
+            assert!(matches!(run.task, Task::Idle));
+        }
+        assert_eq!(run.skipped, 2);
+        recipe.steps[refresh + 1..].reverse();
+    }
+}
+
+#[test]
+fn skip_unavailable_catalog_never_uses_an_incomplete_chunk_or_blocks_builtins() {
+    let _c = Client::with(EasyBuild::default());
+    let (p, recipe) = mixed_links();
+    let mut reply = catalog(20, &[("704", "score", 10, 1)]);
+    reply.done = false;
+    reply.error = Some("incomplete".into());
+    let mut run = at_refresh(&recipe, reply);
+    let pos = run.cursor;
+    run.paused = Some(run.tick(&p, &recipe, &[]).unwrap_err());
+    assert!(run.skip(&p, &recipe));
+    assert_eq!(run.cursor, pos + 1);
+    assert_eq!(run.removals.blocked, BTreeSet::from([2, 3, 4]));
+    assert!(run.variables.is_empty());
+}
+
+#[test]
+fn skip_missing_field_preserves_parent_and_distinct_siblings() {
+    let _c = Client::with(EasyBuild::default());
+    let (p, recipe) = prepare(
+        serde_json::from_value(json!({
+            "furni":[
+                {"id":1,"className":OUTPUT,"location":{"x":0,"y":0}},
+                {"id":2,"className":OUTPUT,"location":{"x":1,"y":0}},
+                {"id":3,"className":OUTPUT,"location":{"x":2,"y":0}},
+                {"id":4,"className":OUTPUT,"location":{"x":3,"y":0}}
+            ],
+            "wired":{"variables_map":{"score":"51"},"addons":[
+                {"wiredId":1,"variableIds":["s51-r10-88-1\t2"]},
+                {"wiredId":2,"variableIds":["s51-r10-88-1\t0"]},
+                {"wiredId":3,"variableIds":["s51-r10-88-2\t1"]},
+                {"wiredId":4,"variableIds":["51"]}
+            ]}
+        }))
+        .unwrap(),
+    );
+    let mut run = at_refresh(
+        &recipe,
+        catalog(
+            20,
+            &[("704", "score", 10, 1), ("s704-r10-88-2", "level", 1, 1)],
+        ),
+    );
+    run.paused = Some(run.tick(&p, &recipe, &[]).unwrap_err());
+    assert!(run.skip(&p, &recipe));
+    assert_eq!(run.removals.blocked, BTreeSet::from([1, 2]));
+    run.tick(&p, &recipe, &[]).unwrap();
+    assert_eq!(run.variables["51"], "704");
+    assert_eq!(run.variables["s51-r10-88-2\t1"], "s704-r10-88-2\t1");
 }

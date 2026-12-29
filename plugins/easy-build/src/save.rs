@@ -14,12 +14,16 @@ pub(crate) fn variable_parent(id: &str) -> &str {
         .map_or(id, |v| v.0)
 }
 
+pub(crate) fn requires_mapping(id: &str) -> bool {
+    !matches!(id, "n" | "0" | "") && !id.starts_with(['-', '~'])
+}
+
 pub(crate) fn remap_variable(
     id: &str,
     variables: &BTreeMap<String, String>,
 ) -> Result<String, String> {
     // Built-ins, dynamic properties and empty slots are valid as-is.
-    if matches!(id, "n" | "0" | "") || id.starts_with(['-', '~']) {
+    if !requires_mapping(id) {
         return Ok(id.to_owned());
     }
     let resolve = |old: &str| {

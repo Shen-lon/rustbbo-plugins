@@ -135,7 +135,7 @@ fn reject_wrong_room_missing_parent_and_field_then_resolve_on_retry() {
             &BTreeSet::new(),
         )
     };
-    let why = resolve(&catalog, &mut map).unwrap_err();
+    let why = resolve(&catalog, &mut map).unwrap_err().message;
     assert!(why.contains("points") && why.contains("WIRED #2"));
     catalog.map.insert(
         "points".into(),
@@ -146,7 +146,7 @@ fn reject_wrong_room_missing_parent_and_field_then_resolve_on_retry() {
         "s81-2147400101-1".into(),
         "s81-r90000001-999-1".into(),
     ]);
-    let why = resolve(&catalog, &mut map).unwrap_err();
+    let why = resolve(&catalog, &mut map).unwrap_err().message;
     assert!(
         why.contains("points")
             && why.contains("wf_xtra_text_output_variable")

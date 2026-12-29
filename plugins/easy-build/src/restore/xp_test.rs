@@ -143,7 +143,7 @@ fn missing_xp_creator_never_retargets_its_consumer() {
             &BTreeSet::new(),
         )
         .unwrap_err();
-    assert!(failure.contains("subvariable"));
+    assert!(failure.message.contains("subvariable"));
     assert!(save::remap_variable(&p.wired.effects[0].variable_ids[0], &map).is_err());
 }
 

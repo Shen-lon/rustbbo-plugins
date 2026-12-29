@@ -1631,14 +1631,13 @@ fn skipped_variable_cannot_retarget_an_effect_to_an_existing_same_name_variable(
         "wf_var_furni"
     );
     c.happens(diff);
-    for _ in 0..2 {
-        c.wait(tick);
-        c.open(EasyBuild::PANEL).click("Skip");
-    }
+    c.wait(tick);
+    // One choice skips the linked effect. The refresh is not a third WIRED.
+    c.open(EasyBuild::PANEL).click("Skip");
     c.wait(tick);
     let story = c.open(EasyBuild::PANEL).story();
     assert!(
-        story.contains("2 placed") && story.contains("3 skipped"),
+        story.contains("2 placed") && story.contains("2 skipped"),
         "{story}"
     );
     assert!(!c.done().iter().any(|v| v.contains("UpdateAction")));

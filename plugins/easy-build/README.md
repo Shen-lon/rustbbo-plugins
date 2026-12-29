@@ -20,6 +20,12 @@ Paste and Duplicate use the saved furniture states. To set states directly, turn
 
 If a trigger or WIRED setup pauses, fix the problem in the room, close the WIRED editor and choose **Retry** to continue from that step. Some links require matching variables and add-ons in the destination room.
 
+### Missing variable links
+
+Choose **Retry** after restoring the missing variable or add-on. Ezbuilder reads the room’s variable list again. **Skip** leaves only the WIREDs that need that missing link unconfigured. Other variables still link, including ones you chose to reuse. If only one generated field is missing, its parent and other fields remain available.
+
+If the entire room variable list is unavailable, try **Retry** first. Skipping without a complete list leaves all remaining settings that require variable links unconfigured. Other settings continue and triggers still move.
+
 ### Duplicate variable names
 
 If the room rejects a variable name because it already exists, Ezbuilder pauses and shows the name and WIRED class. The new box stays in the room without settings. Choose how to handle the WIREDs that use it.

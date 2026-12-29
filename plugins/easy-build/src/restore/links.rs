@@ -3,6 +3,36 @@
 use super::*;
 use crate::subvariables::Reference;
 
+/// What the player can choose to leave unconfigured. A broken generated
+/// field need not disable its parent or any of its sibling fields.
+#[derive(Debug, Default)]
+pub(super) enum Dependency {
+    #[default]
+    Catalog,
+    Parent(String),
+    Field(String),
+}
+
+impl Dependency {
+    pub(super) fn affects(&self, id: &str) -> bool {
+        match self {
+            Self::Catalog => save::requires_mapping(id),
+            Self::Parent(parent) => save::variable_parent(id) == parent,
+            Self::Field(field) => field_key(id) == field,
+        }
+    }
+}
+
+fn field_key(id: &str) -> &str {
+    id.split_once('\t').map_or(id, |(key, _)| key)
+}
+
+#[derive(Debug)]
+pub(super) struct LinkFailure {
+    pub message: String,
+    pub dependency: Dependency,
+}
+
 impl Catalog {
     pub(super) fn parent(
         &self,
@@ -97,7 +127,7 @@ impl Recipe {
         skipped: &BTreeSet<String>,
         configured: &Ids,
         blocked: &BTreeSet<i32>,
-    ) -> Result<BTreeSet<String>, String> {
+    ) -> Result<BTreeSet<String>, LinkFailure> {
         // A failed refresh may be skipped. Never let a consumer use a
         // partial mapping or one left over from an earlier attempt.
         output.clear();
@@ -108,7 +138,10 @@ impl Recipe {
         let origin = links.map(|l| l.room_id).filter(|id| *id > 0);
         let same_room = origin.zip(current.room).map(|(old, now)| old == now);
         if origin.is_some() && same_room.is_none() {
-            return Err("Wait for the room to load, then retry.".into());
+            return Err(LinkFailure {
+                message: "Wait for the room to load, then retry.".into(),
+                dependency: Dependency::Catalog,
+            });
         }
         let declared: BTreeMap<_, _> = p
             .wired
@@ -134,18 +167,29 @@ impl Recipe {
                     continue;
                 }
                 let old = save::variable_parent(id);
-                let name = self
-                    .names
-                    .get(old)
-                    .ok_or_else(|| context(format!("Missing saved name for variable {old}.")))?;
+                let parent_error = |why| LinkFailure {
+                    message: context(why),
+                    dependency: Dependency::Parent(old.to_owned()),
+                };
+                let field_error = |why| LinkFailure {
+                    message: context(why),
+                    dependency: Dependency::Field(field_key(id).to_owned()),
+                };
+                let name = self.names.get(old).ok_or_else(|| {
+                    parent_error(format!("Missing saved name for variable {old}."))
+                })?;
                 if skipped.contains(name) {
-                    return Err(context(format!("The definition of '{name}' was skipped.")));
+                    return Err(parent_error(format!(
+                        "The definition of '{name}' was skipped."
+                    )));
                 }
                 let own = declared.get(name.as_str()).copied();
                 let expected =
                     own.or_else(|| links.and_then(|l| l.classes.get(old)).map(String::as_str));
                 let original = (own.is_none() && same_room == Some(true)).then_some(old);
-                let (parent, kind) = current.parent(name, expected, original).map_err(&context)?;
+                let (parent, kind) = current
+                    .parent(name, expected, original)
+                    .map_err(parent_error)?;
                 map.insert(old.to_owned(), parent.to_owned());
                 // Before 1.5.1 a partial preset had no room ID. A changed
                 // parent is the only evidence of a move to a different room.
@@ -161,12 +205,12 @@ impl Recipe {
                             .map(String::as_str);
                         let live = current
                             .existing_field(name, parent, &field, source, creator, local)
-                            .map_err(&context)?;
+                            .map_err(field_error)?;
                         if creators
                             .insert((old, source), live)
                             .is_some_and(|other| other != live)
                         {
-                            return Err(context(format!(
+                            return Err(field_error(format!(
                                 "Fields of '{name}' point to different add-ons. Check the creator and retry."
                             )));
                         }
@@ -179,7 +223,7 @@ impl Recipe {
                             } else {
                                 "Import Variable and its enabled subvariables"
                             };
-                            context(format!("Cannot link subvariable {id} of '{name}'. Check {addon}, then retry."))
+                            field_error(format!("Cannot link subvariable {id} of '{name}'. Check {addon}, then retry."))
                         })?
                     };
                     map.insert(id.clone(), linked);
