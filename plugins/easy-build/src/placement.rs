@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod change;
 mod drop;
+mod loan;
+pub(crate) use loan::{BC_WAIT, Loan, LoanEvent};
 mod extras;
 pub(crate) use drop::{BatchContext, Placement};
 #[cfg(test)]

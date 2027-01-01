@@ -4,13 +4,13 @@ use super::*;
 #[view("navigation.html")]
 struct Navigation;
 
-const SECTIONS: [&str; 2] = ["Presets", "Build tools"];
+const SECTIONS: [&str; 3] = ["Presets", "Build tools", wired_tools::TAB];
 
 fn section(route: &str) -> usize {
-    if matches!(route, "Copy" | "Paste") {
-        0
-    } else {
-        1
+    match route {
+        "Copy" | "Paste" => 0,
+        wired_tools::TAB => 2,
+        _ => 1,
     }
 }
 
@@ -67,10 +67,14 @@ impl EasyBuild {
                 if requested.is_some_and(|id| section(id) != index) {
                     return;
                 }
-                let current = requested
-                    .or(self.last_pages[index])
-                    .unwrap_or(["Copy", "Move"][index]);
-                let route = ui.view(|nav: &mut Navigation| nav.choose(current));
+                let route = if label == wired_tools::TAB {
+                    wired_tools::TAB
+                } else {
+                    let current = requested
+                        .or(self.last_pages[index])
+                        .unwrap_or(["Copy", "Move"][index]);
+                    ui.view(|nav: &mut Navigation| nav.choose(current))
+                };
                 self.last_pages[index] = Some(route);
                 self.select_tab(route);
                 ui.id(route, |ui| match route {
@@ -79,6 +83,7 @@ impl EasyBuild {
                     "Paste" => self.paste_view(ui),
                     "Replace" => self.replacement_view(ui),
                     building::TAB => self.tool.view(ui),
+                    wired_tools::TAB => self.wired_view(ui),
                     _ => unreachable!(),
                 });
                 if !self.layout_running() && !self.mover.running() && ui.link("Settings").clicked()

@@ -68,6 +68,13 @@ impl Mover {
             })
     }
 
+    pub fn observe_loan(&mut self, loan: &crate::placement::LoanEvent) {
+        self.kit.observe_loan(loan);
+        if let Some(Pending::Drop(drop)) = &mut self.pending {
+            drop.observe_loan(loan);
+        }
+    }
+
     pub fn added(&mut self, f: &Furni) {
         self.kit.added(f);
         if let Some(Pending::Drop(drop)) = &mut self.pending {

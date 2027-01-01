@@ -13,7 +13,8 @@ impl EasyBuild {
     }
 
     fn needs_steps(&self) -> bool {
-        self.snapshot.is_some()
+        self.reading_links()
+            || self.snapshot.is_some()
             || self
                 .job
                 .as_ref()

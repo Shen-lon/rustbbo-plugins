@@ -414,6 +414,16 @@ impl Import {
         }
     }
 
+    pub fn observe_loan(&mut self, loan: &crate::placement::LoanEvent) {
+        self.kit.observe_loan(loan);
+        if let Some(drop) = &mut self.dropping {
+            drop.observe_loan(loan);
+        }
+        if let Some(run) = &mut self.run {
+            run.observe_loan(loan);
+        }
+    }
+
     pub fn added(&mut self, f: &Furni) {
         self.floor.changed(f);
         self.ground.invalidate();
@@ -564,12 +574,39 @@ impl Import {
                             )
                         },
                     );
+                    let mut why = why;
                     if let Some(run) = &mut self.run {
                         run.paused = Some(why.clone());
-                        if run.review(&self.recipe, &self.preset).is_some() {
-                            crate::EasyBuild::PANEL.open();
-                        } else if run.always_skip && run.skip(&self.preset, &self.recipe) {
+                        let problem = run.problem(
+                            &self.preset,
+                            &self.recipe,
+                            &self.cart,
+                            self.options.source,
+                        );
+                        if let Some(issue) = problem
+                            && let Some(action) = run.automatic(issue)
+                        {
+                            run.decide(issue, action, &self.preset, &self.recipe, &self.cart);
+                            if run.paused.is_none() {
+                                return;
+                            }
+                        }
+                        if run.review(&self.recipe, &self.preset).is_none()
+                            && run.always_skip
+                            && run.skip(&self.preset, &self.recipe)
+                        {
                             return;
+                        }
+                        if let Some(issue) = problem {
+                            why = format!(
+                                "{} · {}. {}",
+                                issue.label(&self.preset),
+                                issue.location(),
+                                crate::labels::translated(run.paused.as_deref().unwrap_or(&why))
+                            );
+                            crate::EasyBuild::PANEL.open();
+                        } else if run.review(&self.recipe, &self.preset).is_some() {
+                            crate::EasyBuild::PANEL.open();
                         }
                     }
                     if self.replacement.is_some() {
@@ -597,7 +634,10 @@ impl Import {
                 }
             }
         } else if self.complete() {
-            if self.cart.club_count > 0 {
+            if self.run.as_ref().is_some_and(Run::switched) {
+                // A manual fallback can change the number of permanent loans.
+                club.forget_usage();
+            } else if self.cart.club_count > 0 {
                 club.finished_loans(self.estimated_usage);
             }
             if self.repeat && self.run.as_ref().is_none_or(|r| r.colors.ready()) {

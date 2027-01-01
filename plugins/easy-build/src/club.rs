@@ -16,6 +16,16 @@ pub(crate) struct Club {
     reusable_until: Option<Duration>,
 }
 
+/// Resolve an exact, currently eligible floor class without a catalog scan.
+pub(crate) fn lendable(code: &str) -> Option<Rc<FurniClass>> {
+    Inventory
+        .is_lent(code)
+        .then(|| Furniture.class_named(code))
+        .flatten()
+        .filter(|class| !class.on_wall && class.code == code)
+        .map(Rc::new)
+}
+
 impl Club {
     // Repeat pastes may reuse recent allowance data. Always recheck the
     // requested classes because the room or lending rights may have changed.
@@ -42,12 +52,8 @@ impl Club {
             };
             // Rustbbo accepts localized names too. Require the exact code
             // from the preset so a name collision cannot reserve another item.
-            if Inventory.is_lent(&code)
-                && let Some(class) = Furniture.class_named(&code)
-                && !class.on_wall
-                && class.code == code
-            {
-                self.available.insert(code, Rc::new(class));
+            if let Some(class) = lendable(&code) {
+                self.available.insert(code, class);
             }
         }
     }

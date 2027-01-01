@@ -1,10 +1,30 @@
 //! A single item from its placement request to its confirmed final state.
 use super::*;
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 enum Source {
     Inventory(i32),
     Club,
+}
+
+impl Source {
+    fn matches(self, f: &Furni, owner: i32) -> bool {
+        match self {
+            Self::Club => club_id(f.id.number),
+            Self::Inventory(_) => !club_id(f.id.number) && f.owner_id == owner,
+        }
+    }
+}
+
+// A fixed-color BC class and a recolorable class can share geometry but
+// have distinct offers. A visually similar arrival is never an exact receipt.
+fn legacy_pair(a: &str, b: &str) -> bool {
+    let (fixed, modern) = if a.contains('*') { (a, b) } else { (b, a) };
+    fixed.split_once('*').is_some_and(|(base, suffix)| {
+        base.starts_with("bc_")
+            && suffix.parse::<u16>().is_ok()
+            && modern.strip_suffix("_recolorable") == Some(base)
+    })
 }
 
 #[derive(Debug)]
@@ -27,6 +47,10 @@ pub(crate) struct BatchContext<'a> {
 #[derive(Debug)]
 pub(crate) struct Placement {
     source: Source,
+    loan: Loan,
+    alternate: Option<(Source, Duration)>,
+    retired: Option<Source>,
+    similar: bool,
     owner: i32,
     class: String,
     tile: Tile,
@@ -132,6 +156,10 @@ impl Placement {
         let removed = matches!(source, Source::Club);
         Ok(Self {
             source,
+            loan: Loan::default(),
+            alternate: None,
+            retired: None,
+            similar: false,
             owner: player()?,
             class: item.class_name.clone(),
             tile: Tile { x, y },
@@ -211,8 +239,12 @@ impl Placement {
         (self.drop_tile(), self.class.clone())
     }
 
+    pub fn target(&self) -> (Tile, f32) {
+        self.work.unwrap_or((self.tile, self.z))
+    }
+
     fn drop_tile(&self) -> Tile {
-        self.work.map_or(self.tile, |w| w.0)
+        self.target().0
     }
 
     pub fn avoid_late(&mut self, uncertain: &BTreeSet<(Tile, String)>) {
@@ -272,10 +304,7 @@ impl Placement {
     }
 
     fn matches(&self, f: &Furni) -> bool {
-        let attributed = match &self.source {
-            Source::Club => club_id(f.id.number),
-            Source::Inventory(_) => !club_id(f.id.number) && f.owner_id == self.owner,
-        };
+        let attributed = self.source.matches(f, self.owner);
         !f.id.on_wall
             && attributed
             && f.class.code == self.class
@@ -283,6 +312,26 @@ impl Placement {
     }
 
     pub fn added(&mut self, f: &Furni) {
+        if self.sent
+            && !f.id.on_wall
+            && f.tile == Some(self.drop_tile())
+            && !self.already_here.contains(&f.id.number)
+        {
+            if club_id(f.id.number) && legacy_pair(&self.class, &f.class.code) {
+                if matches!(self.retired, Some(Source::Club)) {
+                    self.ambiguous = true;
+                } else if self.is_club() {
+                    self.similar = true;
+                }
+            }
+            if self.retired.is_some_and(|old| old.matches(f, self.owner))
+                && f.class.code == self.class
+            {
+                // Both sends could have succeeded. Neither ID is safe to
+                // link to WIRED or to use for picking up a replacement.
+                self.ambiguous = true;
+            }
+        }
         if !self.sent
             || !self.matches(f)
             || self.already_here.contains(&f.id.number)
@@ -291,19 +340,81 @@ impl Placement {
             return;
         }
         if self.candidate.is_some_and(|id| id != f.id.number) {
-            self.ambiguous = true
-        } else {
-            self.candidate = Some(f.id.number)
+            self.ambiguous = true;
+        } else if self.candidate.is_none() {
+            self.candidate = Some(f.id.number);
+            // After a switch, check for a delayed original even if the new
+            // receipt arrived before the next scheduled room check.
+            if self.retired.is_some() {
+                self.next_check = Duration::ZERO;
+            }
         }
     }
 
-    fn confirmation_wait(&self) -> Duration {
-        // Allow the native BC prompt on permanent furniture. Temporary tools
-        // can be supplied manually after the ordinary wait.
-        if matches!(self.source, Source::Club) && !self.spare() {
-            Duration::from_secs(45)
+    pub fn prompt(&self) -> bool {
+        self.loan.prompt
+    }
+
+    pub fn needs_review(&self) -> bool {
+        self.candidate.is_some() || self.ambiguous || self.similar || self.loan.prompt
+    }
+
+    pub fn can_switch(&self) -> bool {
+        self.candidate.is_none()
+            && !self.ambiguous
+            && !self.similar
+            && self.retired.is_none()
+            && (self.is_club() || !self.removed)
+    }
+
+    pub fn changed_source(&self) -> bool {
+        self.retired.is_some()
+    }
+
+    pub fn switch(&mut self, supply: &crate::supply::Supply, now: Duration) -> Result<(), String> {
+        use crate::supply::Supply;
+        if !self.can_switch() || supply.is_club() == self.is_club() {
+            return Err("A placement may already have arrived. Retry to recheck the room.".into());
+        }
+        let source = match supply {
+            Supply::Owned(f) if !f.class.on_wall && f.class.code == self.class => {
+                Source::Inventory(f.id)
+            }
+            Supply::Club(f) if !f.on_wall && f.code == self.class => Source::Club,
+            _ => return Err("The alternate item does not match this furniture.".into()),
+        };
+        self.retry();
+        self.using_helper = false;
+        // Keep listening to the original source through the grace period
+        // and any helper preparation, right up to the final room check.
+        let delay = if self.sent {
+            Duration::from_secs(2)
         } else {
-            WAIT
+            Duration::ZERO
+        };
+        self.alternate = Some((source, now + delay));
+        Ok(())
+    }
+
+    pub fn observe_loan(&mut self, signal: &LoanEvent) {
+        if self.sent && self.is_club() && self.candidate.is_none() {
+            let before = self.loan.prompt;
+            self.loan.observe(signal, self.drop_tile(), self.direction);
+            if self.loan.prompt != before {
+                self.alternate = None;
+            }
+        }
+    }
+
+    pub fn is_club(&self) -> bool {
+        matches!(self.source, Source::Club)
+    }
+
+    fn deadline(&self, sent: Duration) -> Duration {
+        if self.is_club() {
+            self.loan.deadline(sent + BC_WAIT)
+        } else {
+            sent + WAIT
         }
     }
 
@@ -311,14 +422,10 @@ impl Placement {
     // the item visible without a matching FurniAdded. Reuse the same source,
     // class, anchor and ambiguity checks. Never infer a room ID from an offer.
     fn recheck_room(&mut self, now: Duration, prior: Option<&BTreeSet<i32>>) {
-        if !self.sent || self.candidate.is_some() {
+        if !self.sent || (self.candidate.is_some() && self.retired.is_none()) {
             return;
         }
-        if now < self.next_check
-            && self
-                .waiting
-                .is_some_and(|sent| now.saturating_sub(sent) < self.confirmation_wait())
-        {
+        if now < self.next_check && self.waiting.is_some_and(|sent| now < self.deadline(sent)) {
             return;
         }
         self.next_check = now + Duration::from_secs(1);
@@ -330,12 +437,15 @@ impl Placement {
     }
 
     pub fn gone(&mut self, f: &OwnedFurni) {
-        if self.sent
-            && matches!(self.source,Source::Inventory(id) if id==f.id)
-            && !f.class.on_wall
-            && f.class.code == self.class
-        {
-            self.removed = true
+        if !self.sent || f.class.on_wall || f.class.code != self.class {
+            return;
+        }
+        if matches!(self.source, Source::Inventory(id) if id == f.id) {
+            self.removed = true;
+        } else if matches!(self.retired, Some(Source::Inventory(id)) if id == f.id) {
+            // Even before ObjectAdd, the original strip ID disappearing
+            // contradicts the assumption that only the BC drop succeeded.
+            self.ambiguous = true;
         }
     }
 
@@ -461,7 +571,17 @@ impl Placement {
         keep_tile: bool,
         context: BatchContext<'_>,
     ) -> Result<Option<i32>, String> {
+        if self.alternate.is_some() {
+            self.next_check = Duration::ZERO;
+        }
         self.recheck_room(now, context.prior);
+        if let Some((_, ready)) = self.alternate {
+            if !self.can_switch() {
+                self.alternate = None;
+            } else if now < ready {
+                return Ok(None);
+            }
+        }
         // An ObjectAdd can be the first authoritative policy for an imported
         // item. Ignore only this drop's state and leave the preset reusable.
         if self.state.is_some()
@@ -478,6 +598,7 @@ impl Placement {
             context.floor,
         );
         if progress.is_err() && self.change.is_none() {
+            self.alternate = None;
             self.cancel()
         }
         progress
@@ -491,7 +612,7 @@ impl Placement {
         terrain: Option<&crate::terrain::Terrain>,
         floor: &crate::space::Floor,
     ) -> Result<Option<i32>, String> {
-        if !self.sent {
+        if !self.sent || self.alternate.is_some() {
             if floor_first(&self.class) {
                 floor_first::check_bare_floor(&self.class, self.tile, self.size, self.z, floor)?;
             }
@@ -517,21 +638,43 @@ impl Placement {
                     return Ok(None);
                 }
             }
-            if !self.wired_state && self.state.is_some_and(|v| v > 0) && !floor_first(&self.class) {
+            if self.work.is_none()
+                && !self.wired_state
+                && self.state.is_some_and(|v| v > 0)
+                && !floor_first(&self.class)
+            {
                 self.work = Some(self.work_spot(staging, floor)?);
             }
             let drop_tile = self.drop_tile();
             // Read only the anchor and only once per request. A matching
             // original, previous drop or stack tile can already be here.
-            self.already_here = Furniture
-                .near(drop_tile, 0)
-                .into_iter()
-                .map(|f| f.id.number)
-                .collect();
+            let source = self.alternate.map_or(self.source, |(s, _)| s);
+            if self.alternate.is_some() {
+                // A missing inventory ID is evidence of consumption even
+                // if the inventory-removal event was lost.
+                for check in self.sent.then_some(self.source).into_iter().chain([source]) {
+                    if let Source::Inventory(id) = check
+                        && !crate::supply::still_owned(&self.class, id)
+                    {
+                        return Err("The inventory item is no longer available. Check the room and inventory before retrying.".into());
+                    }
+                }
+            }
+            let nearby = Furniture.near(drop_tile, 0);
+            if self.sent {
+                for f in &nearby {
+                    self.added(f);
+                }
+                if !self.can_switch() {
+                    self.alternate = None;
+                    return Ok(None);
+                }
+            }
+            let baseline = nearby.into_iter().map(|f| f.id.number).collect();
             self.next_check = now + Duration::from_millis(500);
             // The SDK's Inventory.place_at always sends North. The native
             // PlaceObject format is needed for rotated multi-tile furniture.
-            match &self.source {
+            match &source {
                 Source::Inventory(id) if self.direction == Direction::North => {
                     Inventory.place_at(*id, drop_tile)
                 }
@@ -561,12 +704,22 @@ impl Placement {
                     );
                 }
             }
+            if self.alternate.take().is_some() {
+                self.retired = self.sent.then_some(self.source);
+                self.source = source;
+                self.removed = self.is_club();
+                self.loan = Loan::default();
+            }
+            self.already_here = baseline;
             self.sent = true;
             self.waiting = Some(now);
             return Ok(None);
         }
         if !StateChange::poll_on(&mut self.change, now, self.helper.as_mut(), floor)? {
             return Ok(None);
+        }
+        if self.similar && self.candidate.is_none() {
+            return Err("A different color variant appeared on this tile. Check its class and color. No second item was requested.".into());
         }
         if self.ambiguous {
             return Err(format!(
@@ -586,7 +739,7 @@ impl Placement {
             self.removed = !Inventory.furni().iter().any(|i| i.id == id);
         }
         let Some(id) = self.live() else {
-            if now.saturating_sub(started) >= self.confirmation_wait() {
+            if now >= self.deadline(started) {
                 if self.spare() {
                     let at = self.drop_tile();
                     return Err(match self.source {
@@ -597,16 +750,16 @@ impl Placement {
                     });
                 }
                 return Err(match self.source {
-                    Source::Inventory(id) => format!(
-                        "No confirmed placement of {} (inventory ID {id}). Retry checks for a late reply without dropping a second item.",
-                        self.class
-                    ),
-                    Source::Club => format!(
-                        "No new BC {} found at ({}, {}). Check any BC prompt. Retry checks the room without placing another.",
-                        self.class,
-                        self.drop_tile().x,
-                        self.drop_tile().y
-                    ),
+                    Source::Inventory(_) if self.candidate.is_some() =>
+                        "The item appeared, but inventory has not confirmed its removal. Retry to recheck.".into(),
+                    Source::Inventory(_) if self.removed =>
+                        "The item left inventory, but has not appeared on the tile. Retry to recheck.".into(),
+                    Source::Inventory(_) =>
+                        "Inventory placement was not confirmed. Retry checks for a late arrival.".into(),
+                    Source::Club if self.loan.prompt =>
+                        "The BC confirmation is still pending. Answer or dismiss the prompt before continuing.".into(),
+                    Source::Club =>
+                        "No new BC item appeared on this tile. Retry checks for a late arrival.".into(),
                 });
             }
             return Ok(None);

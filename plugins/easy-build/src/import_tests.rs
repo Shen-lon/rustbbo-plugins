@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 #[path = "partial_tests.rs"]
 mod partial_tests;
+#[path = "placement_recovery_tests.rs"]
+mod placement_recovery_tests;
 #[path = "repeat_tests.rs"]
 mod repeat_tests;
 #[path = "trigger_tests.rs"]
@@ -1296,7 +1298,9 @@ fn skipped_drop_does_not_bind_a_late_id_to_another_copy_or_a_wired_selection() {
     assert!(c.question().is_none());
     c.wait(Duration::from_secs(20));
     assert!(c.did(|| Inventory.place_at(-2, (3, 4))));
-    c.open(EasyBuild::PANEL).toggle("Always skip errors");
+    c.open(EasyBuild::PANEL)
+        .toggle("Remember my choice for this paste")
+        .click("Skip");
     c.wait(tick);
     assert!(!c.did(|| Inventory.place_at(-1, (3, 4))));
     assert!(c.did(|| Inventory.place_at(-3, (4, 4))));

@@ -47,6 +47,33 @@ pub(super) struct LinkFailure {
 }
 
 impl Catalog {
+    fn candidates<'a>(
+        &'a self,
+        name: &str,
+        expected: Option<&str>,
+        original: Option<&str>,
+    ) -> impl Iterator<Item = (&'a str, &'static str)> {
+        self.map
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|(id, class)| (id.as_str(), *class))
+            .filter(move |&(id, class)| {
+                original.is_none_or(|old| old == id)
+                    && expected.is_none_or(|wanted| wanted == class)
+            })
+    }
+
+    /// Hover links require one unambiguous local declaration in a complete list.
+    pub(crate) fn local_id(&self, name: &str, class: &str) -> Option<&str> {
+        if !self.done {
+            return None;
+        }
+        let mut matches = self.candidates(name, Some(class), None);
+        let (id, _) = matches.next()?;
+        matches.next().is_none().then_some(id)
+    }
+
     pub(super) fn parent(
         &self,
         name: &str,
@@ -67,11 +94,7 @@ impl Catalog {
                 format!("Can’t find ‘{name}’ ({kind}). Check its name and type, then retry.")
             }
         };
-        let candidates = self.map.get(name).ok_or_else(missing)?;
-        let mut matches = candidates.iter().filter(|(id, class)| {
-            original.is_none_or(|old| old == id.as_str())
-                && expected.is_none_or(|wanted| wanted == **class)
-        });
+        let mut matches = self.candidates(name, expected, original);
         let (id, class) = matches.next().ok_or_else(missing)?;
         if matches.next().is_some() {
             return Err(format!(

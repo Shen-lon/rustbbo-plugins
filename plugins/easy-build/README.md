@@ -1,6 +1,6 @@
 # Ezbuilder
 
-Export and import room presets, move or pick up a group of furni, and replace items with a single piece or a pattern.
+Export and import room presets, move or pick up a group of furni, replace items with a single piece or a pattern, and trace WIRED connections.
 
 Choose **Plugins → Ezbuilder → Open** or type `:ez`, `:easybuilder` or `:ezbuilder`.
 Ezbuilder follows your hotel language and supports English, Spanish, Portuguese, German, French, Italian, Dutch, Finnish and Turkish.
@@ -61,6 +61,21 @@ During a Move preview, a lamp that switches on and off keeps the same ghost and 
 
 **ETA** shows estimated minutes and seconds left in the current phase. It starts at **--:--** and updates after the first timed step. Pausing clears the estimate. Setup times and hotel replies can change the pace.
 
+## WIRED tools
+
+Open **WIRED tools** with WIRED inspection rights. All four switches start off. For a single item, hover to preview links or click to keep them visible. Click an empty tile to return to hovering.
+
+| Switch | What you see |
+| --- | --- |
+| Link WIRED to its selection | Blue lines from a box to the furniture in either of its selection lists. |
+| Link WIRED to variable box | Gold lines to the local boxes that define the variables it uses. Imported variables point to the local reference. |
+| Link furni to WIRED | Pink lines from a piece of furniture to the boxes that select it. |
+| Show all connections | Blue furniture links and gold variable links across the room, even without a selection. |
+
+The last two options share a room-wide scan. Links appear as boxes reply. Choose **Retry missing boxes** for unanswered requests or **Refresh links** after someone edits the setup. Use **Previous links** and **Next links** to browse more than 500 lines. Only you see the lines and highlights.
+
+Close the window to keep inspecting the room. Turn off all four switches to hide links. Leaving the room or using `:abort` clears the connections and switches the tools off.
+
 ## Build tools
 
 | Tool | What to do |
@@ -92,7 +107,7 @@ When setup finishes, Ezbuilder moves the remaining triggers to their saved posit
 
 In someone else’s room, Ezbuilder can use a temporary Builders’ Club stack tile if the hotel lets you borrow it. To use an existing tile there, choose one you own.
 
-If a temporary stack tile hasn’t appeared after eight seconds, check the indicated spot and any Builders’ Club prompt. If the tile is still missing, place one outside the work area. Choose its size and click **Done**. Ezbuilder checks the room without sending a second drop.
+If a temporary stack tile hasn’t appeared after five seconds for BC or eight seconds for inventory, check the indicated spot and answer any Builders’ Club prompt. If the tile is still missing, place one outside the work area. Choose its size and click **Done**. Ezbuilder checks the room without sending a second drop.
 
 When you open **Replace** with no selection, both **Items** and **Area** are off. Click the selected option again to stop picking. You can place a stack tile from inventory or Builders’ Club even with a picker on.
 
@@ -133,6 +148,19 @@ Ezbuilder processes furniture and WIRED in sequence. Closing the window lets a c
 
 Presets are stored locally under the existing `easy-build` plugin ID. Clipboard import and export run when you request them. Check for private text and WIRED settings before sharing a preset.
 
+## Recover a failed placement
+
+During Paste, Duplicate or Replace, check the furniture name, class, source, tile and height in the pause message. **Prefer inventory** uses your copies first in placement order. **Prefer Builders' Club** uses eligible loans first. If a drop fails, you can choose how to proceed.
+
+- **Retry** checks for a late arrival. It sends a placement only if the original request never went out.
+- **Use inventory** can replace a failed BC loan with a spare copy under **Prefer Builders' Club**. Copies needed later stay reserved.
+- **Use Builders' Club** can replace a failed inventory drop under **Prefer inventory** when the hotel can lend that exact type.
+- **Skip** continues without that piece. **Stop pasting** ends the job and leaves completed changes in place.
+
+BC normally gets five seconds to confirm a drop. Answer any BC prompt in Rustbbo. A matching warning extends the wait to 45 seconds, followed by five seconds after approval. Before switching sources after a sent request, Ezbuilder waits two seconds and checks again. A late match cancels the switch. The hotel can still process the earlier request, so inspect the tile if confirmation remains unclear.
+
+**Remember my choice for this paste** applies the same decision to later ordinary failures from that source. Each new piece still tries the preferred source first. A remembered retry or switch runs once per piece. The choice clears on the next paste. Inventory-only, BC-only and forced inventory choices stay in effect.
+
 ## Recovery choices
 
 **Retry** checks the current step after you fix it. **Recheck** looks for a reply or matching item without sending the request again. A late move, placement or pickup can still arrive. **Skip** advances past that item. If several pieces match a drop, Ezbuilder leaves them unlinked and does not pick one for you.
@@ -144,6 +172,10 @@ Skipping a trigger drop or move can leave a trigger on the temporary tile. Skipp
 **Leave in place** ends a failed return of a stack tile or snapshot furniture. You may need to put it back manually. Skipping an interrupted placement can also leave furniture out of place.
 
 If the room or building rights change, Ezbuilder stops the operation. Start again in the correct room. When copying, a failed variable lookup also offers **Save without WIRED settings** to keep the boxes and their positions.
+
+## Contribute
+
+Visit [Shen-lon/Ezbuilder](https://github.com/Shen-lon/Ezbuilder) for the plugin source, tests and [contribution guide](https://github.com/Shen-lon/Ezbuilder/blob/main/CONTRIBUTING.md). You can fork the project and submit a pull request for review there.
 
 ## Credits
 

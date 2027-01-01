@@ -37,7 +37,8 @@ impl EasyBuild {
     }
 
     pub(super) fn step_due(&mut self, now: Duration) -> bool {
-        let active = self.mover.running()
+        let active = self.reading_links()
+            || self.mover.running()
             || self.importing.as_ref().is_some_and(|job| job.placing())
             || self.job.as_ref().is_some_and(Export::reading_wired);
         // Keep local previews, file parsing and availability checks at the old pace.

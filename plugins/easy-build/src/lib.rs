@@ -43,6 +43,7 @@ mod terrain;
 #[cfg(test)]
 mod tests;
 mod walls;
+mod wired_tools;
 use area::Area;
 use copy::Snapshot;
 use export::Export;
@@ -128,7 +129,9 @@ struct EasyBuild {
     #[skip]
     active_tab: Option<&'static str>,
     #[skip]
-    last_pages: [Option<&'static str>; 2],
+    last_pages: [Option<&'static str>; 3],
+    #[skip]
+    links: wired_tools::Tools,
     ghost_style: style::Style,
     class_filter: filter::ClassFilter,
     #[skip]
@@ -174,6 +177,14 @@ impl EasyBuild {
                 .as_ref()
                 .and_then(|item| item.class())
                 .is_some_and(|class| placement::stack_size(&class.code).is_some())
+    }
+
+    fn observe_loan(&mut self, loan: &placement::LoanEvent) {
+        if let Some(job) = &mut self.importing {
+            job.observe_loan(loan);
+        } else {
+            self.mover.observe_loan(loan);
+        }
     }
 
     fn handle_click(&mut self, click: &mut Click) {
@@ -260,6 +271,7 @@ impl EasyBuild {
     }
 
     fn halt(&mut self) {
+        self.links.reset();
         self.held_nudge = None;
         self.cancel_save_request();
         self.library.invalidate();
@@ -298,6 +310,7 @@ impl EasyBuild {
         if self.active_tab == Some(tab) {
             return;
         }
+        self.links.hide();
         self.held_nudge = None;
         let leaving_replace = self.active_tab == Some("Replace");
         if leaving_replace {
@@ -307,7 +320,7 @@ impl EasyBuild {
             self.mover.leave_replace();
         }
         self.tool.disarm();
-        if matches!(tab, "Paste" | building::TAB) {
+        if matches!(tab, "Paste" | building::TAB | wired_tools::TAB) {
             self.mover.suspend();
         } else {
             let tool = match tab {
@@ -562,6 +575,9 @@ impl Events for EasyBuild {
     }
     fn click(&mut self, click: &mut Click) {
         self.handle_click(click);
+        if !click.is_cancelled() {
+            self.links.clicked(&click.target);
+        }
         self.wake();
     }
 
@@ -604,6 +620,7 @@ impl Events for EasyBuild {
         self.held_nudge = None;
         if press.key == Key::Escape {
             self.handle_escape(press);
+            self.links.check_selection();
             self.wake();
         }
     }
@@ -614,14 +631,42 @@ impl Events for EasyBuild {
         self.held_nudge = None;
     }
 
+    fn hover(&mut self, hover: &Hover) {
+        self.links.hover(&hover.target);
+        if self.reading_links() {
+            self.wake();
+        }
+    }
+
+    #[packets(
+        Outgoing::Open,
+        Outgoing::BuildersClubPlaceRoomItem,
+        Outgoing::UpdateAction,
+        Outgoing::UpdateAddon,
+        Outgoing::UpdateCondition,
+        Outgoing::UpdateSelector,
+        Outgoing::UpdateTrigger,
+        Outgoing::UpdateVariable
+    )]
+    fn packet_out(&mut self, packet: &mut PacketOut) {
+        if let Some(loan) = placement::LoanEvent::outgoing(packet) {
+            self.observe_loan(&loan);
+            return;
+        }
+        if self.job.is_none() || packet.name != Outgoing::Open {
+            self.links.outgoing(packet);
+        }
+    }
+
     fn wired_variables(&mut self, _: &WiredVariables) {
         // The SDK answers ask_variables only when the player may inspect.
         // Ignore other tools' replies and anything arriving after revocation.
         if self.wired_read.is_none()
-            && self
-                .job
-                .as_ref()
-                .is_some_and(|job| job.checking_read.is_some())
+            && (self.links.checking()
+                || self
+                    .job
+                    .as_ref()
+                    .is_some_and(|job| job.checking_read.is_some()))
         {
             self.inspection_changed(true);
         }
@@ -641,6 +686,7 @@ impl Events for EasyBuild {
         Incoming::HeightMapUpdate,
         Incoming::BuildersClubSubscriptionStatus,
         Incoming::BuildersClubFurniCount,
+        Incoming::BuildersClubPlacementWarning,
         Incoming::WiredSaveSuccess,
         Incoming::WiredValidationError,
         Incoming::FurniRecolorUpdate,
@@ -657,6 +703,10 @@ impl Events for EasyBuild {
         Incoming::WiredFurniVariable
     )]
     fn packet_in(&mut self, packet: &mut PacketIn) {
+        if let Some(loan) = placement::LoanEvent::incoming(packet) {
+            self.observe_loan(&loan);
+            return;
+        }
         if packet.name == Incoming::WiredPermissions {
             // Rustbbo 1.4 sends can_modify first, then can_read.
             if let [0 | 1, read @ (0 | 1), ..] = packet.body.as_slice() {
@@ -715,10 +765,19 @@ impl Events for EasyBuild {
                     self.mover.details.insert(d.id, d);
                 }
             }
-        } else if let Some(job) = self.job.as_mut()
-            && job.receive(packet.name, &packet.body, Clock.open_for())
-        {
-            packet.cancel();
+        } else {
+            // The exporter owns its matching reply. A manual editor and
+            // unrelated replies always pass through to the game.
+            let exported = self
+                .job
+                .as_mut()
+                .is_some_and(|job| job.receive(packet.name, &packet.body, Clock.open_for()));
+            if exported || self.links.receive(packet) {
+                packet.cancel();
+            }
+            if self.reading_links() {
+                self.wake();
+            }
         }
     }
 
@@ -733,6 +792,7 @@ impl Events for EasyBuild {
     fn room_left(&mut self, left: &RoomLeft) {
         self.held_nudge = None;
         self.wired_read = None;
+        self.links.reset();
         self.cancel_save_request();
         self.tool = Default::default();
         self.positions.clear();
@@ -759,6 +819,7 @@ impl Events for EasyBuild {
     }
 
     fn furni_removed(&mut self, removed: &FurniRemoved) {
+        self.links.removed(removed.furni.id);
         if removed.furni.id.on_wall {
             self.positions.forget(removed.furni.id.number);
         }
@@ -779,6 +840,10 @@ impl Events for EasyBuild {
     }
 
     fn furni_added(&mut self, added: &FurniAdded) {
+        self.links.added(&added.furni);
+        if self.reading_links() {
+            self.wake();
+        }
         self.mover.exclude_new_arrival(added.furni.id);
         self.mover.pickup_room_changed(added.furni.id, true);
         if self.mover.needs_steps() {
@@ -834,6 +899,17 @@ impl Events for EasyBuild {
 impl EasyBuild {
     #[overlay]
     fn area_preview(&mut self, over: &mut Overlay) {
+        if self.importing.is_none()
+            && !self.layout_running()
+            && !self.mover.running()
+            && !self.mover.capturing()
+            && !self.show_selection_bar()
+        {
+            self.links
+                .draw(over, self.active_tab == Some(wired_tools::TAB));
+        } else {
+            self.links.hide();
+        }
         if self.tool_active() {
             self.tool.draw(over, &self.mover.details);
         }
@@ -1017,6 +1093,9 @@ impl EasyBuild {
             return;
         }
         self.advance_copy();
+        if self.reading_links() {
+            self.links.tick();
+        }
         if self.job.is_none() && self.snapshot.is_none() {
             self.duplicating = false;
         }

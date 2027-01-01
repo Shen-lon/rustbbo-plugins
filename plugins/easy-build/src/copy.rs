@@ -187,6 +187,7 @@ impl EasyBuild {
 
     pub(crate) fn inspection_changed(&mut self, allowed: bool) {
         self.wired_read = Some(allowed);
+        self.links.permission(allowed);
         let Some(job) = self.job.as_mut().filter(|j| j.layout.next().is_some()) else {
             return;
         };

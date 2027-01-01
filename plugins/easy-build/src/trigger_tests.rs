@@ -903,7 +903,7 @@ fn failed_trigger_drop_opens_a_review_and_cannot_repeat_the_drop() {
         dialog.contains("Trigger placement failed")
             && dialog.contains("Retry")
             && dialog.contains("Click furniture")
-            && !dialog.contains(CLICK),
+            && dialog.contains(CLICK),
         "{dialog}"
     );
     c.open(EasyBuild::PANEL).click("Retry");

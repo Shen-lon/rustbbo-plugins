@@ -161,6 +161,33 @@ impl Recipe {
         }
     }
 
+    /// Assign interchangeable copies in execution order. Never reorder the
+    /// actual furniture, trigger parking, IDs or height-dependent steps.
+    pub fn prioritize(&self, p: &Preset, items: &mut [Supply], preference: crate::supply::Source) {
+        use crate::supply::Source;
+        let prefer_club = match preference {
+            Source::PreferClub => true,
+            Source::PreferOwned => false,
+            _ => return,
+        };
+        let mut deferred = BTreeMap::<&str, std::collections::VecDeque<usize>>::new();
+        for &op in &self.steps {
+            let Op::Place(i) = op else { continue };
+            let code = p.furni[i].class_name.as_str();
+            if items[i].is_club() == prefer_club {
+                let Some(queue) = deferred.get_mut(code) else {
+                    continue;
+                };
+                if let Some(first) = queue.pop_front() {
+                    items.swap(first, i);
+                    queue.push_back(i);
+                }
+            } else {
+                deferred.entry(code).or_default().push_back(i);
+            }
+        }
+    }
+
     fn place_steps(&mut self, p: &Preset, placements: Vec<usize>) {
         let floor = |i: &usize| placement::floor_first(&p.furni[*i].class_name);
         self.steps
@@ -347,4 +374,36 @@ fn paste_order_ui_shows_saved_tiles_after_blocks_before_any_setup() {
             "Moving wf_trg_says_something, room ID 0 to (5, 1), Z 0.00"
         ]
     );
+}
+
+#[test]
+fn priority_follows_execution_order_without_reordering_the_layout() {
+    use crate::supply::Source;
+    let mut p = Preset::default();
+    let mut items = Vec::new();
+    for (i, code) in ["lamp", "chair", "lamp"].iter().enumerate() {
+        let f = crate::import_tests::owned(-1 - i as i32, code);
+        p.furni.push(
+            serde_json::from_value(
+                serde_json::json!({"id":i+1,"className":code,"location":{"x":i,"y":0}}),
+            )
+            .unwrap(),
+        );
+        items.push(if i == 0 {
+            Supply::Club(f.class.into())
+        } else {
+            Supply::Owned(f)
+        });
+    }
+    let recipe = Recipe {
+        steps: vec![Op::Place(2), Op::Place(1), Op::Place(0)],
+        ..Default::default()
+    };
+    recipe.prioritize(&p, &mut items, Source::PreferClub);
+    assert!(matches!(&items[0],Supply::Owned(f) if f.id == -3));
+    assert!(matches!(&items[1],Supply::Owned(f) if f.id == -2));
+    assert!(items[2].is_club());
+    recipe.prioritize(&p, &mut items, Source::PreferOwned);
+    assert!(items[0].is_club());
+    assert!(matches!(&items[2],Supply::Owned(f) if f.id == -3));
 }

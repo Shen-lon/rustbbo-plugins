@@ -353,6 +353,8 @@ impl Import {
             return;
         }
         self.eta = Default::default();
+        self.recipe
+            .prioritize(&self.preset, &mut self.cart.items, self.options.source);
         let mut run = Run::new(
             origin,
             self.landing_base(),

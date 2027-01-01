@@ -2,7 +2,7 @@ use crate::{decode, floorplan::ScanError, preset::Layout};
 use plugins::prelude::{Incoming, Tile};
 use std::time::Duration;
 
-const TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_ATTEMPTS: u8 = 3;
 
 #[derive(Debug, PartialEq)]

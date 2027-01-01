@@ -240,6 +240,12 @@ impl Kit {
         Ok(true)
     }
 
+    pub fn observe_loan(&mut self, loan: &crate::placement::LoanEvent) {
+        if let Some(Swap::Drop(drop)) = &mut self.swap {
+            drop.observe_loan(loan);
+        }
+    }
+
     pub fn added(&mut self, f: &Furni) {
         if let Some(Swap::Drop(drop)) = &mut self.swap {
             drop.added(f);

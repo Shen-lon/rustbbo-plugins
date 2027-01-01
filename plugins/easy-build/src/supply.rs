@@ -122,6 +122,16 @@ pub(crate) fn large_inventory(kinds: &[OwnedKind]) -> bool {
     kinds.iter().map(|k| u64::from(k.count)).sum::<u64>() > 4096
 }
 
+pub(crate) fn still_owned(code: &str, id: i32) -> bool {
+    Inventory.is_loaded(Belongings::Furni)
+        && (find_owned(code).is_some_and(|f| f.id == id)
+            || (!large_inventory(&Inventory.kinds())
+                && Inventory
+                    .furni()
+                    .iter()
+                    .any(|f| f.id == id && !f.class.on_wall && f.class.code == code)))
+}
+
 pub(crate) fn find_owned(code: &str) -> Option<OwnedFurni> {
     Inventory
         .find(code)
@@ -129,6 +139,10 @@ pub(crate) fn find_owned(code: &str) -> Option<OwnedFurni> {
 }
 
 impl Supply {
+    pub fn is_club(&self) -> bool {
+        matches!(self, Self::Club(_))
+    }
+
     fn owned_class(&self) -> Option<&FurniClass> {
         match self {
             Self::Owned(f) => Some(&f.class),
@@ -373,6 +387,7 @@ impl Stock {
         }
         let mut pick = |code: &str, tool: bool| -> Result<Supply, String> {
             if (tool || !cart.forced.contains(code))
+                && (options.source != Source::PreferOwned || self.quantity(code) == 0)
                 && let Some(n) = loans_by_class.get_mut(code)
                 && *n > 0
             {

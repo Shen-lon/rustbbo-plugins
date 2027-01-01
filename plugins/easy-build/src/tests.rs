@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 mod copy_tests;
 #[path = "outside_tests.rs"]
 mod outside_tests;
+#[path = "wired_tools_tests.rs"]
+mod wired_tools_tests;
 
 #[test]
 fn profile_ui_copy_floor_progress_with_and_without_captured_heights() {

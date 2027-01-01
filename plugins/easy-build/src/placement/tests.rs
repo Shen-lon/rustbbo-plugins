@@ -648,7 +648,8 @@ fn retry_recovers_one_new_bc_id_excluding_the_original_and_wrong_source() {
     p.step(Duration::ZERO).unwrap();
     p.added(&old);
     c.when(|| Furniture.near(at, 0), vec![old.clone(), f.clone()]);
-    let deadline = Duration::from_secs(45);
+    assert_eq!(p.step(Duration::from_millis(4999)), Ok(None));
+    let deadline = Duration::from_secs(5);
     assert!(p.step(deadline).unwrap_err().contains("No new BC"));
     let new = Furni {
         id: (i32::MAX - 92).into(),
@@ -707,7 +708,7 @@ fn rechecking_an_inventory_drop_requires_the_matching_removal() {
 }
 
 #[test]
-fn temporary_bc_tile_uses_live_offer_and_stops_waiting_after_eight_seconds() {
+fn temporary_bc_tile_uses_live_offer_and_stops_waiting_after_five_seconds() {
     let (mut c, ..) = setup();
     let code = "tile_stackmagic4x4";
     let item = crate::supply::helper_item(code).unwrap();
@@ -733,9 +734,9 @@ fn temporary_bc_tile_uses_live_offer_and_stops_waiting_after_eight_seconds() {
         }
     )));
     assert!(drop.stack_progress().contains("BC stack tile at (4, 3)"));
-    assert_eq!(drop.step(Duration::from_secs(7)), Ok(None));
+    assert_eq!(drop.step(Duration::from_secs(4)), Ok(None));
     assert!(
-        drop.step(Duration::from_secs(8))
+        drop.step(Duration::from_secs(5))
             .unwrap_err()
             .contains("BC did not confirm a stack tile at (4, 3)")
     );
@@ -790,6 +791,8 @@ fn builders_club_waits_for_the_new_club_id_and_preserves_native_confirmation() {
         )
     }));
     p.added(&f);
+    p.observe_loan(&warning(0, 144, 4, 0).unwrap());
+    assert!(p.prompt());
     assert_eq!(p.step(Duration::from_secs(9)), Ok(None));
     f.id = (i32::MAX - 30).into();
     f.owner_id = 0;
@@ -1052,4 +1055,191 @@ fn unresponsive_state_returns_before_retry_and_does_not_repeat_the_drop() {
         c.done().iter().filter(|s| s.contains("place_at")).count(),
         1
     );
+}
+
+fn warning(kind: i32, offer: i32, x: i32, direction: i32) -> Option<LoanEvent> {
+    use plugins::packets::Write;
+    let mut bytes = Vec::new();
+    (kind, 1, offer, String::new(), x, 3, direction).write(&mut bytes);
+    LoanEvent::incoming(&PacketIn::new(
+        Incoming::BuildersClubPlacementWarning,
+        bytes,
+    ))
+}
+
+fn loan_request(confirmed: bool) -> LoanEvent {
+    use plugins::packets::Write;
+    let mut bytes = Vec::new();
+    (1, 144, String::new(), 4, 3, 0, confirmed).write(&mut bytes);
+    LoanEvent::outgoing(&PacketOut::new(Outgoing::BuildersClubPlaceRoomItem, bytes)).unwrap()
+}
+
+#[test]
+fn only_a_matching_native_warning_extends_the_deadline_and_confirm_resumes_five_seconds() {
+    let (mut c, item, _, f) = setup();
+    c.builders_lend("lamp");
+    let mut drop = Placement::builder(&item, &f.class, (3, 3).into(), 1., None).unwrap();
+    drop.step(Duration::ZERO).unwrap();
+    drop.observe_loan(&loan_request(false));
+    assert!(warning(1, 144, 4, 0).is_none());
+    for w in [
+        warning(0, 145, 4, 0),
+        warning(0, 144, 5, 0),
+        warning(0, 144, 4, 2),
+    ] {
+        drop.observe_loan(&w.unwrap());
+        assert!(!drop.prompt());
+    }
+    drop.observe_loan(&warning(0, 144, 4, 0).unwrap());
+    assert!(drop.prompt());
+    c.wait(Duration::from_secs(10));
+    drop.observe_loan(&warning(0, 144, 4, 0).unwrap());
+    assert_eq!(drop.step(Duration::from_secs(44)), Ok(None));
+    assert!(
+        drop.step(Duration::from_secs(45))
+            .unwrap_err()
+            .contains("confirmation")
+    );
+    c.wait(Duration::from_secs(35));
+    drop.observe_loan(&loan_request(true));
+    assert!(!drop.prompt());
+    drop.retry();
+    assert_eq!(drop.step(Duration::from_secs(45)), Ok(None));
+    assert!(
+        drop.step(Duration::from_secs(50))
+            .unwrap_err()
+            .contains("No new BC")
+    );
+}
+
+#[test]
+fn late_loan_found_only_in_the_room_cancels_the_inventory_switch() {
+    let (mut c, item, owned, mut f) = setup();
+    c.builders_lend("lamp");
+    let mut drop = Placement::builder(&item, &f.class, (3, 3).into(), 1., None).unwrap();
+    drop.step(Duration::ZERO).unwrap();
+    assert!(drop.step(BC_WAIT).is_err());
+    drop.switch(&crate::supply::Supply::Owned(owned), BC_WAIT)
+        .unwrap();
+    assert_eq!(drop.step(BC_WAIT + Duration::from_secs(1)), Ok(None));
+    f.id = (i32::MAX - 71).into();
+    f.owner_id = 0;
+    c.when(|| Furniture.with_id(f.id), Some(f.clone()));
+    c.when(|| Furniture.near((4, 3), 0), vec![f.clone()]);
+    assert_eq!(
+        drop.step(BC_WAIT + Duration::from_secs(2)),
+        Ok(Some(f.id.number))
+    );
+    assert!(!c.did(|| Inventory.place_at(-61, (4, 3))));
+}
+
+#[test]
+fn a_late_inventory_removal_cancels_a_club_switch_even_without_an_add() {
+    let (mut c, item, owned, f) = setup();
+    c.builders_lend("lamp");
+    let mut drop = Placement::new(&item, &owned, (3, 3).into(), 1., None).unwrap();
+    drop.step(Duration::ZERO).unwrap();
+    assert!(drop.step(WAIT).is_err());
+    drop.switch(&crate::supply::Supply::Club(f.class.clone().into()), WAIT)
+        .unwrap();
+    drop.gone(&owned);
+    assert_eq!(drop.step(WAIT + Duration::from_secs(2)), Ok(None));
+    assert!(!drop.can_switch());
+    drop.added(&f);
+    assert_eq!(
+        drop.step(WAIT + Duration::from_secs(3)),
+        Ok(Some(f.id.number))
+    );
+    assert!(!c.done().iter().any(|s| s.contains("place_lent_at")));
+}
+
+#[test]
+fn change_to_club_only_while_the_original_inventory_id_is_still_owned() {
+    for available in [true, false] {
+        let (mut c, item, owned, mut f) = setup();
+        c.builders_lend("lamp");
+        c.when(|| Inventory.is_loaded(Belongings::Furni), true);
+        c.when(
+            || Inventory.furni(),
+            if available {
+                vec![owned.clone()]
+            } else {
+                vec![]
+            },
+        );
+        let mut drop = Placement::new(&item, &owned, (3, 3).into(), 1., None).unwrap();
+        drop.step(Duration::ZERO).unwrap();
+        assert!(drop.step(WAIT).is_err());
+        drop.switch(&crate::supply::Supply::Club(f.class.clone().into()), WAIT)
+            .unwrap();
+        let now = WAIT + Duration::from_secs(2);
+        let result = drop.step(now);
+        assert_eq!(result.is_ok(), available, "{result:?}");
+        assert_eq!(
+            c.done()
+                .iter()
+                .filter(|s| s.contains("place_lent_at"))
+                .count(),
+            usize::from(available)
+        );
+        if available {
+            assert!(drop.is_club());
+            drop.added(&f);
+            f.id = (i32::MAX - 71).into();
+            drop.added(&f);
+            assert!(drop.step(now).unwrap_err().contains("More than one"));
+            assert!(drop.live().is_none());
+        }
+    }
+}
+
+#[test]
+fn a_recolorable_cylinder_is_never_an_exact_receipt_for_a_legacy_color() {
+    let (mut c, mut item, _, mut f) = setup();
+    item.class_name = "bc_cylinder*36".into();
+    f.class.code = item.class_name.clone();
+    c.builders_lend(&item.class_name);
+    let mut drop = Placement::builder(&item, &f.class, (3, 3).into(), 1., None).unwrap();
+    drop.step(Duration::ZERO).unwrap();
+    f.id = (i32::MAX - 71).into();
+    f.class.code = "bc_cylinder_recolorable".into();
+    drop.added(&f);
+    assert!(!drop.can_switch());
+    assert!(drop.live().is_none());
+    assert!(drop.step(BC_WAIT).unwrap_err().contains("color variant"));
+}
+
+#[test]
+fn warning_during_switch_pauses_the_alternate_request() {
+    let (mut c, item, owned, f) = setup();
+    c.builders_lend("lamp");
+    let mut drop = Placement::builder(&item, &f.class, (3, 3).into(), 1., None).unwrap();
+    drop.step(Duration::ZERO).unwrap();
+    assert!(drop.step(BC_WAIT).is_err());
+    drop.switch(&crate::supply::Supply::Owned(owned), BC_WAIT)
+        .unwrap();
+    drop.observe_loan(&warning(0, 144, 4, 0).unwrap());
+    assert!(drop.needs_review());
+    assert_eq!(drop.step(Duration::from_secs(10)), Ok(None));
+    assert!(!c.did(|| Inventory.place_at(-61, (4, 3))));
+}
+
+#[test]
+fn delayed_inventory_consumption_after_switch_requires_review_before_using_bc_id() {
+    let (mut c, item, owned, mut f) = setup();
+    c.builders_lend("lamp");
+    c.when(|| Inventory.is_loaded(Belongings::Furni), true);
+    c.when(|| Inventory.find("lamp"), Some(owned.clone()));
+    let mut drop = Placement::new(&item, &owned, (3, 3).into(), 1., None).unwrap();
+    drop.step(Duration::ZERO).unwrap();
+    assert!(drop.step(WAIT).is_err());
+    drop.switch(&crate::supply::Supply::Club(f.class.clone().into()), WAIT)
+        .unwrap();
+    let now = WAIT + Duration::from_secs(2);
+    drop.step(now).unwrap();
+    drop.gone(&owned);
+    f.id = (i32::MAX - 71).into();
+    drop.added(&f);
+    assert!(drop.ambiguous());
+    assert_eq!(drop.live(), None);
 }

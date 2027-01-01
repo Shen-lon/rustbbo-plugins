@@ -1,9 +1,59 @@
 //! Paste controls. Drawing the room overlay is handled separately.
 use super::*;
-use crate::restore::{Match, Recovery, VariableAction};
+use crate::restore::{Decision, Match, Problem, Recovery, VariableAction};
 
 const ACTIVATION: &str =
     "Continuing may activate unfinished WIREDs, even with a temporary condition.";
+
+fn placement_controls(
+    ui: &mut Ui,
+    issue: Problem,
+    run: &mut Run,
+    preset: &Preset,
+) -> Option<Decision> {
+    ui.text(issue.label(preset)).bold();
+    ui.text(issue.location()).small();
+    let reason = run.paused.as_deref()?;
+    if run.recovery != Recovery::Normal {
+        match recovery_controls(ui, run.recovery, reason) {
+            errors::Action::Retry => return Some(Decision::Retry),
+            errors::Action::Skip => return Some(Decision::Skip),
+            errors::Action::Wait => {}
+        }
+    } else {
+        errors::reason(ui, reason);
+    }
+    if issue.prompt {
+        ui.text("Close the BC prompt before switching sources.")
+            .small();
+    } else if issue.sent && issue.alternative.is_some() {
+        ui.text("Switching waits for late arrivals before trying the other source.")
+            .small();
+    }
+    if issue.ordinary {
+        ui.toggle("Remember my choice for this paste", run.remember_choice());
+    }
+    let mut choice = None;
+    ui.row(|ui| {
+        if run.recovery == Recovery::Normal && ui.button("Retry").clicked() {
+            choice = Some(Decision::Retry);
+        }
+        if let Some(switch) = issue.alternative {
+            let label = if switch == Decision::Inventory {
+                "Use inventory"
+            } else {
+                "Use Builders' Club"
+            };
+            if ui.button(label).clicked() {
+                choice = Some(switch);
+            }
+        }
+        if run.recovery == Recovery::Normal && issue.can_skip && ui.button("Skip").clicked() {
+            choice = Some(Decision::Skip);
+        }
+    });
+    choice
+}
 
 // These choices never inherit the automatic skip setting.
 fn recovery_controls(ui: &mut Ui, mode: Recovery, reason: &str) -> errors::Action {
@@ -807,7 +857,9 @@ impl Import {
         }
         let removed = run.lost_item();
         let duplicate = run.choosing_variable();
-        if !removed
+        let issue = run.problem(&self.preset, &self.recipe, &self.cart, self.options.source);
+        if issue.is_none()
+            && !removed
             && !duplicate
             && run.error_code.is_none()
             && run.variable_skip_hint().is_none()
@@ -843,7 +895,11 @@ impl Import {
             ui.text("After a skip, triggers still move and may activate incomplete WIREDs.")
                 .small();
         }
-        if let Some((name, class, state)) = run.variable_prompt(&self.preset, &self.recipe) {
+        if let Some(issue) = issue {
+            if let Some(action) = placement_controls(ui, issue, run, &self.preset) {
+                run.decide(issue, action, &self.preset, &self.recipe, &self.cart);
+            }
+        } else if let Some((name, class, state)) = run.variable_prompt(&self.preset, &self.recipe) {
             if let Some(choice) = variable_choice(ui, name, class, state) {
                 run.choose_variable(&self.preset, &self.recipe, choice);
             }

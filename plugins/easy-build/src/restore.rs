@@ -15,6 +15,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod conflicts;
+mod recovery;
+pub(crate) use recovery::{Decision, Problem};
 #[cfg(test)]
 mod imported_test;
 pub(crate) use conflicts::{Match, VariableAction};
@@ -111,7 +113,7 @@ impl Write {
 }
 
 #[derive(Default)]
-struct Catalog {
+pub(crate) struct Catalog {
     dependency: links::Dependency,
     room: Option<i32>,
     map: decode::Parents,
@@ -123,7 +125,15 @@ struct Catalog {
 }
 
 impl Catalog {
-    fn request(now: Duration) -> Self {
+    pub(crate) fn finished(&self) -> bool {
+        self.done || self.error.is_some()
+    }
+
+    pub(crate) fn unavailable(&self, now: Duration) -> bool {
+        self.error.is_some() || (!self.done && now >= self.deadline)
+    }
+
+    pub(crate) fn request(now: Duration) -> Self {
         Outgoing::WiredGetAllVariablesDiffs.send(0i32);
         Self {
             room: Room.info().map(|r| r.id),
@@ -132,8 +142,8 @@ impl Catalog {
         }
     }
 
-    fn receive(&mut self, bytes: &[u8]) {
-        if self.done || self.error.is_some() {
+    pub(crate) fn receive(&mut self, bytes: &[u8]) {
+        if self.finished() {
             return;
         }
         match decode::variable_map(bytes) {
@@ -209,6 +219,8 @@ pub(crate) struct Run {
     pub paused: Option<String>,
     pub error_code: Option<crate::errors::ErrorCode>,
     pub always_skip: bool,
+    choices: recovery::Choices,
+    retired: BTreeSet<(Tile, String, bool)>,
     pub skipped: usize,
     pub wired_states: bool,
     skippable: bool,
@@ -310,6 +322,8 @@ impl Run {
             paused: None,
             error_code: None,
             always_skip: false,
+            choices: Default::default(),
+            retired: BTreeSet::new(),
             skipped: 0,
             wired_states: false,
             skippable: false,
@@ -318,6 +332,15 @@ impl Run {
             uncertain: BTreeSet::new(),
             removals: Default::default(),
             stopping: false,
+        }
+    }
+
+    pub fn observe_loan(&mut self, loan: &crate::placement::LoanEvent) {
+        if let Task::Place(task) = &mut self.task {
+            task.observe_loan(loan);
+        }
+        if let Some(stage) = &mut self.staging {
+            stage.observe_loan(loan);
         }
     }
 
@@ -871,8 +894,9 @@ impl Run {
             Op::Place(i) => {
                 let f = &p.furni[i];
                 self.skippable = true;
+                let supply = self.choices.item(i, inventory);
                 let mut task = if placement::floor_first(&f.class_name) {
-                    inventory[i].start(f, self.origin, self.floor_base, None)?
+                    supply.start(f, self.origin, self.floor_base, None)?
                 } else if f.is_trigger() {
                     let stage = self.staging.as_ref().ok_or("Missing staging area.")?;
                     let tile = stage.next_slot()?;
@@ -880,22 +904,20 @@ impl Run {
                     parked.location = Location { x: 0, y: 0, z: 0.0 };
                     // Use the chosen floor Z for the whole batch. A helper may
                     // cover this one square only while parking the next trigger.
-                    inventory[i].start(&parked, tile, stage.height, self.helper.as_ref())?
+                    supply.start(&parked, tile, stage.height, self.helper.as_ref())?
                 } else {
-                    let mut task = inventory[i]
-                        .start(f, self.origin, self.base, self.helper.as_ref())
-                        .map_err(|why| {
-                            format!(
-                                "{} at ({}, {}). {why}",
-                                f.class_name,
-                                self.origin.x + f.location.x,
-                                self.origin.y + f.location.y
-                            )
-                        })?;
+                    let mut task = supply.start(f, self.origin, self.base, self.helper.as_ref())?;
                     task.exclude(parking);
                     task
                 };
-                if !self.uncertain.is_empty() && self.uncertain.contains(&task.destination()) {
+                if (!self.uncertain.is_empty() && self.uncertain.contains(&task.destination()))
+                    || (!self.retired.is_empty()
+                        && self.retired.contains(&(
+                            task.destination().0,
+                            f.class_name.clone(),
+                            task.is_club(),
+                        )))
+                {
                     return Err(format!(
                         "An earlier {} drop here is still unconfirmed.",
                         f.class_name
@@ -1128,7 +1150,7 @@ impl Run {
                             details,
                         },
                     )
-                    .map_err(|why| {
+                    .inspect_err(|_| {
                         self.recovery = if t.ambiguous() {
                             Recovery::Ambiguous
                         } else if f.is_trigger() && t.sent() {
@@ -1139,7 +1161,6 @@ impl Run {
                             self.skippable = true;
                             Recovery::Normal
                         };
-                        format!("{}. {why}", t.status())
                     })?
                 else {
                     return Ok(false);
@@ -1168,6 +1189,10 @@ impl Run {
                 )
                 .inspect_err(|_| t.cancel())?;
                 self.skippable = false;
+                if t.changed_source() {
+                    let (at, code) = t.destination();
+                    self.retired.insert((at, code, !t.is_club()));
+                }
                 self.live.insert(f.id, id);
                 self.confirmed.insert(id, f.id);
                 prior.insert(id);

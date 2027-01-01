@@ -49,12 +49,12 @@ pub(crate) fn same_except_state(before: &Furni, now: &Furni) -> bool {
 
 // Only the visual effects have budgets. Keep all selected IDs for operations.
 const HIGHLIGHT_LIMIT: usize = 5_000;
-const PAINT_LIMIT: usize = 2_000;
+pub(crate) const PAINT_LIMIT: usize = 2_000;
 const CYAN: Color = Color::rgb(73, 226, 243);
 const RED: Color = Color::rgb(243, 67, 62);
 
 // Client-only selection paint. Never call Furni::recolor for a pick.
-const fn selection_paint(color: Color) -> Paint {
+pub(crate) const fn selection_paint(color: Color) -> Paint {
     Paint::new().show().tint(color).outline(color).opacity(90)
 }
 const SELECTED: Paint = selection_paint(CYAN);

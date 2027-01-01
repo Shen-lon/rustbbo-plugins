@@ -16,6 +16,7 @@ pub(super) struct Conditions {
 
 #[derive(Clone)]
 struct Drop {
+    loan: crate::placement::Loan,
     at: Tile,
     until: Duration,
     owned: Option<(i32, i32)>, // inventory ID, player ID
@@ -50,7 +51,13 @@ impl Drop {
         }
         Some(Self {
             at,
-            until: now + WAIT,
+            until: now
+                + if owned.is_some() {
+                    WAIT
+                } else {
+                    crate::placement::BC_WAIT
+                },
+            loan: Default::default(),
             owned,
             gone: false,
         })
@@ -84,6 +91,14 @@ impl Conditions {
 }
 
 impl Staging {
+    pub fn observe_loan(&mut self, loan: &crate::placement::LoanEvent) {
+        if let Some(drop) = &mut self.conditions.pending
+            && drop.owned.is_none()
+        {
+            drop.loan.observe(loan, drop.at, Direction::default());
+        }
+    }
+
     pub fn removed(&mut self, f: &Furni) {
         self.changed(f);
         // A temporary condition may already have been returned. Never claim
@@ -152,7 +167,7 @@ impl Staging {
                 self.conditions.pending = None;
                 self.conditions.next += 1;
                 self.dirty = true;
-            } else if now < drop.until {
+            } else if now < drop.loan.deadline(drop.until) {
                 return Ok(false);
             } else {
                 return Err(format!(
